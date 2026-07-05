@@ -307,13 +307,15 @@ export function reportLiveCoachSafetyConcern(current: LiveCoachState, reason: Li
   }));
 }
 
-export function markLiveCoachCueHandled(current: LiveCoachState, cueId: string): LiveCoachState {
+export function markLiveCoachCueHandled(current: LiveCoachState, cueId: string, spokenText?: string): LiveCoachState {
   if (current.coachBrain.pendingCue?.id !== cueId) return current;
+  const text = spokenText?.trim() || current.coachBrain.pendingCue.fallbackText;
   return {
     ...current,
+    lastCue: text,
     coachBrain: {
       ...current.coachBrain,
-      lastSpokenText: current.coachBrain.pendingCue.fallbackText,
+      lastSpokenText: text,
       pendingCue: null
     }
   };

@@ -393,6 +393,48 @@ export type PendingCoachCue = {
   source: "ai_brain" | "fallback";
 };
 
+export type CoachVoiceStyle = "calm" | "balanced" | "high_energy";
+
+export type CoachVoiceSource = "realtime" | "expo_speech" | "muted" | "skipped";
+
+export type CoachVoiceCuePriority = "low" | "normal" | "high" | "critical";
+
+export type CoachVoiceConnectionStatus = "connecting" | "realtime" | "fallback" | "muted" | "unavailable";
+
+export type CoachVoiceContextSnapshot = {
+  phase: LiveCoachSessionPhase;
+  exerciseId: ExerciseId;
+  exerciseName: string;
+  setNumber: number;
+  totalSets: number;
+  cleanReps: number;
+  partialReps: number;
+  targetReps: number;
+  remainingReps: number | null;
+  remainingDurationSec: number | null;
+  restRemainingSec: number;
+  activeFaults: FormFaultCode[];
+  safetyStop: boolean;
+  safetyReason: LiveCoachSafetyReason | null;
+};
+
+export type SpokenCoachCue = {
+  id: string;
+  cueId: string;
+  eventId: string;
+  eventType: AiCoachEventType;
+  text: string;
+  priority: CoachVoiceCuePriority;
+  interrupt: boolean;
+  style: CoachVoiceStyle;
+  source: CoachVoiceSource;
+  selectedAtMs: number;
+  spokenAtMs?: number;
+  reason: string;
+  context: CoachVoiceContextSnapshot;
+  deterministic: true;
+};
+
 export type LiveCoachBrainState = {
   pendingCue: PendingCoachCue | null;
   lastEventByType: Partial<Record<AiCoachEventType, number>>;

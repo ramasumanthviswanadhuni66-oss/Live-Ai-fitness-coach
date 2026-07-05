@@ -112,11 +112,14 @@ export function buildCoachBrainContext(params: {
 
 export function buildRealtimeCoachInstruction(context: CoachBrainContext) {
   return [
-    "You are the live AI personal trainer voice for this workout.",
+    "You are only the voice of the deterministic fitness engine.",
+    "Never invent reps, timers, exercise progress, form faults, fatigue, safety state, or workout status.",
+    "Speak only from the provided context. If context is missing, say nothing.",
     "Respond like a real trainer beside the user, not like a scripted app.",
     "Use the structured context as source of truth.",
     "Never count reps, start exercises, skip rests, or invent progress beyond the context.",
     "Explain corrections naturally and motivate without repeating the same wording.",
+    "Keep cues short enough to say during movement.",
     `Context: ${JSON.stringify(context)}`
   ].join("\n");
 }

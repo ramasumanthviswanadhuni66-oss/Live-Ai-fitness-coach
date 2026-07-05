@@ -19,6 +19,11 @@ import { StatusBar as ExpoStatusBar } from "expo-status-bar";
 import type { Session } from "@supabase/supabase-js";
 import { Camera, useCameraDevice, useCameraPermission, usePreviewOutput } from "react-native-vision-camera";
 import {
+  createInitialCoachVoiceOrchestratorState,
+  deliverCoachVoiceCue,
+  selectCoachVoiceCue
+} from "./src/coach/coachVoiceOrchestrator";
+import {
   confirmLiveCoachReady,
   createInitialLiveCoachState,
   ingestCameraPoseFrame,
@@ -27,8 +32,8 @@ import {
   updateLiveCoachCameraPermission
 } from "./src/coach/liveCoachRuntime";
 import { insightCards } from "./src/coach/sessionReporter";
-import { prepareRealtimeCoachSession } from "./src/coach/realtimeVoiceBridge";
-import type { LiveCoachState, PoseFrame, SessionReport } from "./src/coach/types";
+import { canUseRealtimeAudioTransport, prepareRealtimeCoachSession, speakRealtimeCoachCue } from "./src/coach/realtimeVoiceBridge";
+import type { CoachVoiceStyle, LiveCoachState, PoseFrame, SessionReport, SpokenCoachCue } from "./src/coach/types";
 import { AppleVisionPoseProvider, isAppleVisionPoseProviderAvailable } from "./src/pose";
 import { getActiveSession, onAuthSessionChange, signInWithEmail, signOut, signUpWithEmail } from "./src/supabase/auth";
 import { supabaseConfigured } from "./src/supabase/client";
@@ -39,6 +44,7 @@ import {
   saveDailyActivity,
   saveLiveCoachEvent,
   saveLiveCoachSession,
+  saveSpokenCoachCue,
   trackAnalyticsEvent,
   upsertUserProfile
 } from "./src/supabase/repositories";
@@ -50,6 +56,19 @@ type AuthMode = "login" | "signup";
 
 const EXPO_GO_LIVE_COACH_WARNING = "Live Coach production features require an iOS development build. Expo Go is not supported for real-time pose detection.";
 const isExpoGoRuntime = Constants.appOwnership === "expo";
+const COACH_VOICE_STYLES: CoachVoiceStyle[] = ["calm", "balanced", "high_energy"];
+const COACH_VOICE_STYLE_LABELS: Record<CoachVoiceStyle, string> = {
+  calm: "Calm",
+  balanced: "Balanced",
+  high_energy: "High energy"
+};
+
+function voiceStatusFromSource(source: SpokenCoachCue["source"]) {
+  if (source === "realtime") return "Realtime voice";
+  if (source === "expo_speech") return "Expo Speech fallback";
+  if (source === "muted") return "Voice muted";
+  return "Cue skipped";
+}
 
 type Profile = {
   gender: string;
@@ -1062,11 +1081,12 @@ export default function App() {
         userId,
         motivationStyle: profile.motivation
       }).then((result) => {
+        const realtimeAudioReady = result.mode === "realtime" && canUseRealtimeAudioTransport();
         setLiveCoach((current) => ({
           ...current,
           coachBrain: {
             ...current.coachBrain,
-            aiMode: result.mode === "realtime" ? "realtime" : "fallback"
+            aiMode: realtimeAudioReady ? "realtime" : "fallback"
           }
         }));
       }).catch(() => undefined);
@@ -1099,19 +1119,28 @@ export default function App() {
     });
   }, [authSession?.user.id, workoutPlanId]);
 
-  const markCoachCueSpoken = useCallback((cueId: string) => {
+  const markCoachCueSpoken = useCallback((cueId: string, spokenCue?: SpokenCoachCue) => {
     setLiveCoach((current) => {
       const cue = current.coachBrain.pendingCue;
-      const next = markLiveCoachCueHandled(current, cueId);
+      const next = markLiveCoachCueHandled(current, cueId, spokenCue?.text);
       const userId = authSession?.user.id;
       if (cue && cue.id === cueId && supabaseConfigured && userId) {
-        void saveLiveCoachEvent(userId, {
-          sessionId: current.report.sessionId,
-          event: cue.event,
-          context: cue.context,
-          spokenText: cue.fallbackText,
-          source: cue.source
-        }).catch(() => undefined);
+        if (spokenCue) {
+          void saveSpokenCoachCue(userId, {
+            sessionId: current.report.sessionId,
+            cue: spokenCue,
+            event: cue.event,
+            context: cue.context
+          }).catch(() => undefined);
+        } else {
+          void saveLiveCoachEvent(userId, {
+            sessionId: current.report.sessionId,
+            event: cue.event,
+            context: cue.context,
+            spokenText: cue.fallbackText,
+            source: cue.source
+          }).catch(() => undefined);
+        }
       }
       return next;
     });
@@ -2294,7 +2323,7 @@ function LiveCoach({
   gender: string;
   onCameraPermissionChange: (granted: boolean) => void;
   onConfirmReady: () => void;
-  onCueSpoken: (cueId: string) => void;
+  onCueSpoken: (cueId: string, spokenCue?: SpokenCoachCue) => void;
   onPoseFrame: (frame: PoseFrame) => void;
   onStop: () => void;
 }) {
@@ -2304,8 +2333,12 @@ function LiveCoach({
   const avatarPulse = useRef(new Animated.Value(0)).current;
   const scanPulse = useRef(new Animated.Value(0)).current;
   const lastSpokenCue = useRef("");
+  const voiceOrchestrator = useRef(createInitialCoachVoiceOrchestratorState());
   const lastReportedPermission = useRef<boolean | null>(null);
   const [poseProviderMessage, setPoseProviderMessage] = useState("Apple Vision pose provider will connect in the iOS development build.");
+  const [coachVoiceStyle, setCoachVoiceStyle] = useState<CoachVoiceStyle>("balanced");
+  const [voiceEnabled, setVoiceEnabled] = useState(true);
+  const [voiceSourceStatus, setVoiceSourceStatus] = useState("Expo Speech fallback");
   const hasPermission = cameraPermission.hasPermission;
   const { analyzer, report, visibility } = state;
   const activeFault = analyzer.currentFaults[0];
@@ -2339,7 +2372,8 @@ function LiveCoach({
             ? "Checking camera"
             : "Voice coach ready";
   const pendingCue = state.coachBrain.pendingCue;
-  const trainerLine = pendingCue?.fallbackText || state.lastCue;
+  const trainerLine = state.coachBrain.lastSpokenText || pendingCue?.fallbackText || state.lastCue;
+  const voiceStatusLabel = voiceEnabled ? voiceSourceStatus : "Voice muted";
   const readyToStart = hasPermission && visibility.fullBodyVisible && visibility.trackingActive && !state.userConfirmedReady && !isResting && !isCompleted && !isSafetyStopped;
   const primaryDisabled = hasPermission && (!readyToStart || state.userConfirmedReady);
 
@@ -2419,8 +2453,38 @@ function LiveCoach({
   useEffect(() => {
     if (!pendingCue || lastSpokenCue.current === pendingCue.id) return;
     lastSpokenCue.current = pendingCue.id;
-    void speakCoachLine(pendingCue.fallbackText, pendingCue.interrupt).finally(() => onCueSpoken(pendingCue.id));
-  }, [onCueSpoken, pendingCue, speakCoachLine]);
+    const decision = selectCoachVoiceCue({
+      pendingCue,
+      liveState: state,
+      voiceState: voiceOrchestrator.current,
+      style: coachVoiceStyle,
+      enabled: voiceEnabled
+    });
+    voiceOrchestrator.current = decision.nextState;
+    if (!decision.cue) return;
+
+    if (decision.action === "record_only") {
+      setVoiceSourceStatus(voiceStatusFromSource(decision.cue.source));
+      onCueSpoken(decision.cue.cueId, decision.cue);
+      return;
+    }
+
+    void deliverCoachVoiceCue(decision.cue, {
+      realtime: {
+        source: "realtime",
+        isAvailable: () => state.coachBrain.aiMode === "realtime" && canUseRealtimeAudioTransport(),
+        speak: speakRealtimeCoachCue
+      },
+      expoSpeech: {
+        source: "expo_speech",
+        stop: () => Speech.stop(),
+        speak: (cue) => speakCoachLine(cue.text, false)
+      }
+    }).then((delivered) => {
+      setVoiceSourceStatus(voiceStatusFromSource(delivered.source));
+      onCueSpoken(delivered.cueId, delivered);
+    });
+  }, [coachVoiceStyle, onCueSpoken, pendingCue, speakCoachLine, state, voiceEnabled]);
 
   useEffect(() => {
     return () => {
@@ -2491,6 +2555,24 @@ function LiveCoach({
         <View style={styles.voiceCoachCopy}>
           <Text style={styles.livePanelKicker}>{coachMode}</Text>
           <Text style={styles.voiceCoachText}>{trainerLine}</Text>
+          <View style={styles.voiceControlRow}>
+            <Pressable
+              onPress={() => setVoiceEnabled((enabled) => !enabled)}
+              style={[styles.voiceControlPill, voiceEnabled && styles.voiceControlPillActive]}
+            >
+              <Text style={[styles.voiceControlText, voiceEnabled && styles.voiceControlTextActive]}>{voiceEnabled ? "Voice on" : "Muted"}</Text>
+            </Pressable>
+            {COACH_VOICE_STYLES.map((style) => (
+              <Pressable
+                key={style}
+                onPress={() => setCoachVoiceStyle(style)}
+                style={[styles.voiceControlPill, coachVoiceStyle === style && styles.voiceControlPillActive]}
+              >
+                <Text style={[styles.voiceControlText, coachVoiceStyle === style && styles.voiceControlTextActive]}>{COACH_VOICE_STYLE_LABELS[style]}</Text>
+              </Pressable>
+            ))}
+          </View>
+          <Text style={styles.voiceStatusText}>{voiceStatusLabel}</Text>
         </View>
       </View>
 
@@ -4588,7 +4670,7 @@ const styles = StyleSheet.create({
     top: 444,
     left: 16,
     right: 16,
-    minHeight: 78,
+    minHeight: 112,
     borderRadius: 24,
     padding: 13,
     flexDirection: "row",
@@ -4624,9 +4706,43 @@ const styles = StyleSheet.create({
     fontWeight: "700",
     marginTop: 3
   },
+  voiceControlRow: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 6,
+    marginTop: 9
+  },
+  voiceControlPill: {
+    minHeight: 24,
+    borderRadius: 999,
+    paddingHorizontal: 8,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: "rgba(255,255,255,0.10)",
+    borderWidth: 1,
+    borderColor: "rgba(255,255,255,0.12)"
+  },
+  voiceControlPillActive: {
+    backgroundColor: COLORS.mint,
+    borderColor: COLORS.mint
+  },
+  voiceControlText: {
+    color: "rgba(255,255,255,0.72)",
+    fontSize: 9,
+    fontWeight: "900"
+  },
+  voiceControlTextActive: {
+    color: COLORS.ink
+  },
+  voiceStatusText: {
+    color: "rgba(255,255,255,0.52)",
+    fontSize: 9,
+    fontWeight: "800",
+    marginTop: 6
+  },
   liveRepDashboard: {
     position: "absolute",
-    top: 536,
+    top: 572,
     left: 16,
     right: 16,
     borderRadius: 22,

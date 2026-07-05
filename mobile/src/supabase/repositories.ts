@@ -2,6 +2,7 @@ import { supabase } from "./client";
 import type {
   DailyActivityPayload,
   LiveCoachEventPayload,
+  LiveCoachSpokenCuePayload,
   LiveCoachSessionPayload,
   UserProfilePayload,
   WorkoutCompletionPayload,
@@ -136,6 +137,43 @@ export async function saveLiveCoachEvent(userId: string, payload: LiveCoachEvent
         source: payload.source ?? "fallback"
       },
       occurred_at_ms: payload.event.timestampMs
+    })
+    .select()
+    .single();
+  if (error) throw error;
+  return data;
+}
+
+export async function saveSpokenCoachCue(userId: string, payload: LiveCoachSpokenCuePayload) {
+  const { data, error } = await supabase
+    .from("live_coach_events")
+    .insert({
+      user_id: userId,
+      session_id: payload.sessionId,
+      event_id: payload.cue.eventId,
+      type: payload.cue.eventType,
+      priority: payload.cue.priority,
+      description: payload.cue.text,
+      payload: {
+        spokenCue: {
+          id: payload.cue.id,
+          cueId: payload.cue.cueId,
+          text: payload.cue.text,
+          source: payload.cue.source,
+          eventType: payload.cue.eventType,
+          priority: payload.cue.priority,
+          style: payload.cue.style,
+          interrupt: payload.cue.interrupt,
+          reason: payload.cue.reason,
+          selectedAtMs: payload.cue.selectedAtMs,
+          spokenAtMs: payload.cue.spokenAtMs ?? null,
+          deterministic: payload.cue.deterministic
+        },
+        contextSnapshot: payload.cue.context,
+        eventPayload: payload.event?.payload ?? null,
+        brainContext: payload.context ?? null
+      },
+      occurred_at_ms: payload.cue.spokenAtMs ?? payload.cue.selectedAtMs
     })
     .select()
     .single();

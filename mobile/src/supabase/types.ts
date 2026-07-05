@@ -1,4 +1,4 @@
-import type { AiCoachEvent, CoachBrainContext, SessionReport } from "../coach/types";
+import type { AiCoachEvent, CoachBrainContext, CoachVoiceSource, SessionReport, SpokenCoachCue } from "../coach/types";
 
 export type JsonRecord = Record<string, unknown>;
 
@@ -52,7 +52,14 @@ export type LiveCoachEventPayload = {
   event: AiCoachEvent;
   context?: CoachBrainContext;
   spokenText?: string;
-  source?: "ai_brain" | "fallback";
+  source?: "ai_brain" | "fallback" | CoachVoiceSource;
+};
+
+export type LiveCoachSpokenCuePayload = {
+  sessionId: string;
+  cue: SpokenCoachCue;
+  event?: AiCoachEvent;
+  context?: CoachBrainContext;
 };
 
 export type WorkoutCompletionPayload = {

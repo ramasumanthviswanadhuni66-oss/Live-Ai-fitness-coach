@@ -18,6 +18,9 @@ Deno.serve(async (req) => {
   const body = await req.json().catch(() => ({}));
   const motivationStyle = typeof body.motivationStyle === "string" ? body.motivationStyle : "friendly, precise";
   const structuredContext = body.context && typeof body.context === "object" ? JSON.stringify(body.context) : "{}";
+  const guardrailPrompt = typeof body.guardrailPrompt === "string"
+    ? body.guardrailPrompt
+    : "You are only the voice of the deterministic fitness engine. Never invent reps, timers, exercise progress, form faults, fatigue, safety state, or workout status. Speak only from the provided context. If context is missing, say nothing.";
   const model = Deno.env.get("OPENAI_REALTIME_MODEL") ?? "gpt-realtime";
 
   const response = await fetch("https://api.openai.com/v1/realtime/client_secrets", {
@@ -32,11 +35,12 @@ Deno.serve(async (req) => {
         type: "realtime",
         model,
         instructions: [
+          guardrailPrompt,
           "You are a live fitness coach inside a camera-guided workout app.",
           "Speak briefly, naturally, and only from structured movement events sent by the app.",
           "Do not diagnose medical issues. If the user reports sharp pain, tell them to stop and rest.",
-          "Never invent reps, timers, body visibility, completion, or exercise order.",
           "The mobile deterministic engine is the source of truth for pose, reps, timers, form, and safety.",
+          "You may vary wording, but you must not add facts that are not in the structured context.",
           `Motivation style: ${motivationStyle}.`,
           `Initial structured context: ${structuredContext}.`
         ].join("\n"),
