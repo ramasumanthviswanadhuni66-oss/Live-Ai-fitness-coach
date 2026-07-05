@@ -1,0 +1,24 @@
+{
+  "name": "live-ai-fitness-coach-root",
+  "version": "1.0.0",
+  "description": "Automated testing suite for the Live AI Fitness Coach application",
+  "main": "serve-static.js",
+  "scripts": {
+    "test": "npm run test:unit && npm run test:e2e",
+    "test:unit": "vitest run --dir __tests__",
+    "test:e2e": "playwright test",
+    "test:ui": "playwright test --ui",
+    "test:visual": "playwright test --update-snapshots",
+    "test:performance": "node tests/performance/lighthouse.js",
+    "lint": "echo \"No linting configured for root\"",
+    "typecheck": "cd mobile && npm run typecheck",
+    "build": "cd mobile && npm run build"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.43.0",
+    "vitest": "^1.5.0",
+    "jsdom": "^24.0.0",
+    "chrome-launcher": "^1.1.1",
+    "@sentry/browser": "^7.113.0"
+  }
+}

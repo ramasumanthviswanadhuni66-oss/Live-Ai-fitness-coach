@@ -1,0 +1,45 @@
+{
+  "name": "live-ai-fitness-coach-ios",
+  "version": "0.1.0",
+  "private": true,
+  "main": "expo/AppEntry",
+  "scripts": {
+    "start": "expo start --lan --clear",
+    "start:dev": "expo start --dev-client",
+    "start:tunnel": "expo start --tunnel --clear",
+    "ios": "expo run:ios",
+    "android": "expo run:android",
+    "web": "expo start --web",
+    "build": "expo export --platform web",
+    "build:ios:dev": "eas build --profile development --platform ios",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@react-native-async-storage/async-storage": "^3.1.1",
+    "@supabase/supabase-js": "^2.106.2",
+    "expo": "~54.0.34",
+    "expo-constants": "^56.0.16",
+    "expo-dev-client": "^56.0.18",
+    "expo-speech": "~14.0.8",
+    "expo-status-bar": "~3.0.9",
+    "react": "19.1.0",
+    "react-native": "0.81.4",
+    "react-native-nitro-image": "^0.15.0",
+    "react-native-nitro-modules": "^0.35.9",
+    "react-native-url-polyfill": "^3.0.0",
+    "react-native-vision-camera": "^5.0.11",
+    "react-native-web": "0.21.2"
+  },
+  "devDependencies": {
+    "@types/react": "~19.1.0",
+    "@types/react-dom": "^19.1.2",
+    "eas-cli": "^20.0.0",
+    "jsdom": "^24.0.0",
+    "msw": "^2.2.14",
+    "react-dom": "19.1.0",
+    "typescript": "~5.9.3",
+    "vitest": "^1.5.0"
+  }
+}

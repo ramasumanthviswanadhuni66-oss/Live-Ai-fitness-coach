@@ -1,0 +1,25 @@
+{
+  "expo": {
+    "name": "Live AI Fitness Coach",
+    "slug": "live-ai-fitness-coach",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "automatic",
+    "scheme": "liveaifitness",
+    "ios": {
+      "supportsTablet": false,
+      "bundleIdentifier": "com.liveaifitness.coach",
+      "infoPlist": {
+        "NSCameraUsageDescription": "Live AI Fitness Coach uses the camera to analyze exercise posture, count reps, and provide real-time coaching cues.",
+        "NSMicrophoneUsageDescription": "Live AI Fitness Coach uses the microphone for real-time voice coaching conversations."
+      }
+    },
+    "android": {
+      "package": "com.liveaifitness.coach",
+      "permissions": ["CAMERA", "RECORD_AUDIO"]
+    },
+    "plugins": [
+      "expo-dev-client"
+    ]
+  }
+}

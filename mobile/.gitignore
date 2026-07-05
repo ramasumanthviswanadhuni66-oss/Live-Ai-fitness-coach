@@ -1,0 +1,11 @@
+.expo
+.expo/
+dist/
+expo-live.log
+expo-live.err.log
+expo-python.log
+expo-python.err.log
+expo-visible.log
+expo-supervisor.log
+expo-supervisor.err.log
+expo-supervisor.pid

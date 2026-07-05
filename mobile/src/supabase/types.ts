@@ -1,0 +1,65 @@
+import type { AiCoachEvent, CoachBrainContext, SessionReport } from "../coach/types";
+
+export type JsonRecord = Record<string, unknown>;
+
+export type AuthCredentials = {
+  email: string;
+  password: string;
+};
+
+export type UserProfilePayload = {
+  profile: JsonRecord;
+  metrics: JsonRecord;
+  onboarding: JsonRecord;
+  fitnessGoal?: string;
+  fitnessLevel?: string;
+  motivationStyle?: string;
+};
+
+export type WorkoutPlanPayload = {
+  plan: JsonRecord;
+  status?: "active" | "archived" | "draft";
+  source?: string;
+};
+
+export type DailyActivityPayload = {
+  id: string;
+  activityDate: string;
+  activityType: string;
+  category?: string;
+  durationMinutes: number;
+  calories?: number;
+  distance?: number;
+  steps?: number;
+  startTime?: string;
+  endTime?: string;
+  summary?: string;
+  raw: JsonRecord;
+};
+
+export type LiveCoachSessionPayload = {
+  sessionId: string;
+  status: "setup" | "active" | "paused" | "completed";
+  startedAt: string;
+  completedAt?: string;
+  workoutPlanId?: string;
+  summary?: JsonRecord;
+  report?: SessionReport;
+};
+
+export type LiveCoachEventPayload = {
+  sessionId: string;
+  event: AiCoachEvent;
+  context?: CoachBrainContext;
+  spokenText?: string;
+  source?: "ai_brain" | "fallback";
+};
+
+export type WorkoutCompletionPayload = {
+  workoutPlanId?: string;
+  completedOn: string;
+  weekNumber?: number;
+  dayNumber?: number;
+  status?: "completed" | "partial" | "skipped";
+  summary?: JsonRecord;
+};
