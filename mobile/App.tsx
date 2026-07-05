@@ -2311,8 +2311,25 @@ function LiveCoach({
   const activeFault = analyzer.currentFaults[0];
   const fullBodyVisible = hasPermission && visibility.fullBodyVisible;
   const missingParts = fullBodyVisible ? [] : hasPermission ? visibility.missingParts : ["Camera", "Head", "Feet"];
+  const isResting = state.sessionPhase === "rest_period";
+  const isCompleted = state.sessionPhase === "completed";
+  const isSafetyStopped = state.sessionPhase === "safety_stop";
+  const isPausedForVisibility = state.sessionPhase === "full_body_check" && state.completedSets > 0;
+  const displayedTimer = isResting ? state.rest.secondsRemaining : state.secondsLeft;
+  const targetLabel = state.activeExercise.targetReps > 0 ? `Target ${state.activeExercise.targetReps}` : `${state.activeExercise.durationSec}s hold`;
+  const remainingLabel = state.activeExercise.targetReps > 0 ? `${Math.max(0, state.activeExercise.targetReps - analyzer.cleanRepCount)}` : `${Math.max(0, state.secondsLeft)}s`;
+  const setLabel = `Set ${state.currentSet}/${state.totalSets}`;
+  const exerciseLabel = `Exercise ${state.currentExerciseIndex + 1}/${state.activeExercise.totalExercises}`;
   const coachMode =
-    state.avatarState === "correcting"
+    isCompleted
+      ? "Workout complete"
+      : isSafetyStopped
+        ? "Safety stop"
+        : isResting
+          ? "Rest timer"
+          : isPausedForVisibility
+            ? "Paused"
+            : state.avatarState === "correcting"
       ? "Correcting form"
       : state.avatarState === "counting"
         ? "Counting reps"
@@ -2323,7 +2340,7 @@ function LiveCoach({
             : "Voice coach ready";
   const pendingCue = state.coachBrain.pendingCue;
   const trainerLine = pendingCue?.fallbackText || state.lastCue;
-  const readyToStart = hasPermission && visibility.fullBodyVisible && visibility.trackingActive && !state.userConfirmedReady;
+  const readyToStart = hasPermission && visibility.fullBodyVisible && visibility.trackingActive && !state.userConfirmedReady && !isResting && !isCompleted && !isSafetyStopped;
   const primaryDisabled = hasPermission && (!readyToStart || state.userConfirmedReady);
 
   const speakCoachLine = useCallback(
@@ -2442,7 +2459,7 @@ function LiveCoach({
         </Pressable>
         <View>
           <Text style={styles.liveTopKicker}>Live AI trainer</Text>
-          <Text style={styles.liveTopTitle}>{state.userConfirmedReady ? "Workout in progress" : fullBodyVisible ? "Ready check" : "Camera setup"}</Text>
+          <Text style={styles.liveTopTitle}>{isCompleted ? "Workout complete" : isSafetyStopped ? "Safety stopped" : isResting ? "Rest period" : state.userConfirmedReady ? "Workout in progress" : fullBodyVisible ? "Ready check" : "Camera setup"}</Text>
         </View>
       </View>
 
@@ -2478,26 +2495,26 @@ function LiveCoach({
       </View>
 
       <View style={styles.liveRepDashboard}>
-        <LiveMetricBlock value={`${analyzer.cleanRepCount}`} label="Clean reps" detail={`Target ${report.currentSet.targetReps}`} />
-        <LiveMetricBlock value={`${Math.max(0, report.currentSet.targetReps - analyzer.cleanRepCount)}`} label="Remaining" detail="This set" />
-        <LiveMetricBlock value={`${analyzer.formScore}%`} label="Form" detail={activeFault?.label || "Stable"} />
+        <LiveMetricBlock value={`${analyzer.cleanRepCount}`} label="Clean reps" detail={targetLabel} />
+        <LiveMetricBlock value={remainingLabel} label={state.activeExercise.targetReps > 0 ? "Remaining" : "Timer"} detail={setLabel} />
+        <LiveMetricBlock value={`${analyzer.formScore}%`} label="Form" detail={activeFault?.label || (isCompleted ? "Completed" : isPausedForVisibility ? "Paused" : "Stable")} />
       </View>
 
       <View style={styles.liveExerciseCard}>
         <View style={styles.exerciseProgressHead}>
           <View>
-            <Text style={styles.livePanelKicker}>{state.userConfirmedReady ? "Now training" : "Start gate active"}</Text>
+            <Text style={styles.livePanelKicker}>{isCompleted ? "Session summary ready" : isResting ? "Rest countdown" : state.userConfirmedReady ? `Now training - ${setLabel}` : `Start gate active - ${setLabel}`}</Text>
             <Text style={styles.cueTitle}>{state.activeExercise.name}</Text>
           </View>
-          <View style={styles.timerBubble}><Text style={styles.timerBubbleText}>{state.secondsLeft}s</Text></View>
+          <View style={styles.timerBubble}><Text style={styles.timerBubbleText}>{displayedTimer}s</Text></View>
         </View>
         <View style={styles.liveProgressTrack}>
-          <View style={[styles.liveProgressFill, { width: `${Math.min(100, (analyzer.cleanRepCount / Math.max(1, report.currentSet.targetReps)) * 100)}%` }]} />
+          <View style={[styles.liveProgressFill, { width: `${Math.min(100, state.activeExercise.targetReps > 0 ? (analyzer.cleanRepCount / Math.max(1, report.currentSet.targetReps)) * 100 : ((state.activeExercise.durationSec - state.secondsLeft) / Math.max(1, state.activeExercise.durationSec)) * 100)}%` }]} />
         </View>
         <View style={styles.liveRules}>
           <Text style={styles.liveRulePill}>{state.activeExercise.coachingFocus[0]}</Text>
-          <Text style={styles.liveRulePill}>{state.activeExercise.restSec}s rest</Text>
-          <Text style={styles.liveRulePill}>{state.userConfirmedReady ? "Rep gate on" : "Awaiting ready"}</Text>
+          <Text style={styles.liveRulePill}>{exerciseLabel}</Text>
+          <Text style={styles.liveRulePill}>{isResting ? `${state.rest.secondsRemaining}s rest` : state.userConfirmedReady ? "Rep gate on" : isCompleted ? "Completed" : isPausedForVisibility ? "Paused" : "Awaiting ready"}</Text>
         </View>
       </View>
 
@@ -2507,7 +2524,7 @@ function LiveCoach({
           style={[styles.livePrimaryAction, primaryDisabled && styles.liveDisabledAction]}
           disabled={primaryDisabled}
         >
-          <Text style={styles.livePrimaryActionText}>{hasPermission ? (state.userConfirmedReady ? "Tracking real movement" : readyToStart ? "I'm ready - start" : "Waiting for pose lock") : "Start camera"}</Text>
+          <Text style={styles.livePrimaryActionText}>{hasPermission ? (isCompleted ? "Workout complete" : isSafetyStopped ? "Safety stopped" : isResting ? `Rest ${state.rest.secondsRemaining}s` : state.userConfirmedReady ? "Tracking real movement" : readyToStart ? "I'm ready - start" : "Waiting for pose lock") : "Start camera"}</Text>
         </Pressable>
         <Pressable onPress={testCoachVoice} style={styles.liveSecondaryAction}>
           <Text style={styles.liveSecondaryActionText}>Test Coach Voice</Text>

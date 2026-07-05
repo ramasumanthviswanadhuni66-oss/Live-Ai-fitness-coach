@@ -1,5 +1,6 @@
 import { generateWorkoutPlanWithSupabase } from "../supabase/edgeFunctions";
 import { fetchActiveWorkoutPlan, saveWorkoutPlan } from "../supabase/repositories";
+import type { ExerciseId, LiveWorkoutPlan, LiveWorkoutStep } from "../coach/types";
 
 export type FitnessProfileInput = Record<string, unknown>;
 export type FitnessMetricsInput = Record<string, unknown>;
@@ -134,6 +135,93 @@ export function extractPlanFromEdgeResponse(response: unknown): Record<string, u
   return null;
 }
 
+export function createDefaultLiveWorkoutPlan(): LiveWorkoutPlan {
+  return buildLiveWorkoutPlan([
+    {
+      id: "incline-push-up",
+      name: "Incline push-up",
+      section: "Strength",
+      targetReps: 10,
+      durationSec: 35,
+      totalSets: 2,
+      restSec: 30,
+      coachingFocus: ["shoulder, hip, and ankle alignment", "controlled depth", "steady breathing"]
+    },
+    {
+      id: "bodyweight-squat",
+      name: "Bodyweight squat",
+      section: "Strength",
+      targetReps: 12,
+      durationSec: 40,
+      totalSets: 2,
+      restSec: 35,
+      coachingFocus: ["knees tracking over toes", "chest tall", "controlled depth"]
+    },
+    {
+      id: "plank",
+      name: "Plank",
+      section: "Core",
+      targetReps: 0,
+      durationSec: 25,
+      totalSets: 1,
+      restSec: 20,
+      coachingFocus: ["ribs down", "glutes squeezed", "steady breathing"]
+    }
+  ], "deterministic_fallback");
+}
+
+export function createLiveWorkoutPlanFromWorkoutPlan(sourcePlan?: Record<string, unknown>): LiveWorkoutPlan {
+  const normalized = supportedExercisesFromPlan(sourcePlan);
+  if (!normalized.length) return createDefaultLiveWorkoutPlan();
+  return buildLiveWorkoutPlan(normalized, "today_plan");
+}
+
+export function buildLiveWorkoutPlan(
+  exercises: Array<{
+    id: ExerciseId;
+    name: string;
+    section: string;
+    targetReps: number;
+    durationSec: number;
+    totalSets: number;
+    restSec: number;
+    coachingFocus: string[];
+  }>,
+  source: LiveWorkoutPlan["source"] = "test",
+  name = "Today's deterministic live workout"
+): LiveWorkoutPlan {
+  const supported = exercises.filter((item) => item.totalSets > 0);
+  const totalExercises = supported.length;
+  const steps: LiveWorkoutStep[] = [];
+
+  supported.forEach((exercise, exerciseIndex) => {
+    for (let setNumber = 1; setNumber <= exercise.totalSets; setNumber += 1) {
+      steps.push({
+        stepIndex: steps.length,
+        exerciseIndex,
+        totalExercises,
+        id: exercise.id,
+        name: exercise.name,
+        section: exercise.section,
+        targetReps: exercise.id === "plank" ? 0 : Math.max(1, exercise.targetReps),
+        durationSec: Math.max(1, exercise.durationSec),
+        restSec: Math.max(0, exercise.restSec),
+        setNumber,
+        totalSets: exercise.totalSets,
+        coachingFocus: exercise.coachingFocus.length ? exercise.coachingFocus : ["controlled movement"]
+      });
+    }
+  });
+
+  return {
+    id: `live-plan-${source}-${steps.map((step) => `${step.id}-${step.totalSets}`).join("-") || "fallback"}`,
+    name,
+    generatedAt: new Date().toISOString(),
+    source,
+    steps: steps.length ? steps : createDefaultLiveWorkoutPlan().steps
+  };
+}
+
 function inferTrainingDays(profile: FitnessProfileInput) {
   const raw = String(profile.workoutFrequency || profile.daysPerWeek || "5 days").toLowerCase();
   const explicit = Number(raw.match(/\d+/)?.[0]);
@@ -174,6 +262,82 @@ function buildTrainingDay(dayNumber: number, sessionMinutes: number, difficulty:
       ]
     }
   };
+}
+
+function supportedExercisesFromPlan(sourcePlan?: Record<string, unknown>) {
+  const exercises: Array<{
+    id: ExerciseId;
+    name: string;
+    section: string;
+    targetReps: number;
+    durationSec: number;
+    totalSets: number;
+    restSec: number;
+    coachingFocus: string[];
+  }> = [];
+
+  const weeks = Array.isArray(sourcePlan?.weeks) ? sourcePlan.weeks : [];
+  const firstWeek = weeks.find((week) => week && typeof week === "object") as Record<string, unknown> | undefined;
+  const days = Array.isArray(firstWeek?.days) ? firstWeek.days : [];
+  const firstDay = days.find((day) => day && typeof day === "object") as Record<string, unknown> | undefined;
+  const sections = firstDay?.sections && typeof firstDay.sections === "object" ? firstDay.sections as Record<string, unknown> : {};
+
+  for (const [sectionName, rawSection] of Object.entries(sections)) {
+    if (!Array.isArray(rawSection)) continue;
+    for (const rawExercise of rawSection) {
+      if (!rawExercise || typeof rawExercise !== "object") continue;
+      const record = rawExercise as Record<string, unknown>;
+      const name = String(record.name || "");
+      const id = supportedExerciseId(name);
+      if (!id) continue;
+      const durationOrReps = String(record.durationOrReps || "");
+      exercises.push({
+        id,
+        name: displayExerciseName(id),
+        section: String(record.category || sectionName || "Workout"),
+        targetReps: id === "plank" ? 0 : parseTargetReps(durationOrReps, id),
+        durationSec: parseDurationSec(durationOrReps, id),
+        totalSets: clampNumber(Number(record.sets || record.rounds || 1), 1, 5),
+        restSec: clampNumber(Number(record.restSeconds ?? 30), 0, 90),
+        coachingFocus: Array.isArray(record.coachingCues) ? record.coachingCues.map(String).slice(0, 3) : []
+      });
+    }
+  }
+
+  return exercises;
+}
+
+function supportedExerciseId(name: string): ExerciseId | null {
+  const lower = name.toLowerCase();
+  if (lower.includes("push-up") || lower.includes("pushup")) return "incline-push-up";
+  if (lower.includes("squat")) return "bodyweight-squat";
+  if (lower.includes("plank")) return "plank";
+  return null;
+}
+
+function displayExerciseName(id: ExerciseId) {
+  const names: Record<ExerciseId, string> = {
+    "incline-push-up": "Incline push-up",
+    "bodyweight-squat": "Bodyweight squat",
+    plank: "Plank"
+  };
+  return names[id];
+}
+
+function parseTargetReps(value: string, exerciseId: ExerciseId) {
+  if (exerciseId === "plank") return 0;
+  const numbers = value.match(/\d+/g)?.map(Number) ?? [];
+  if (!numbers.length) return exerciseId === "bodyweight-squat" ? 12 : 10;
+  return clampNumber(numbers[numbers.length - 1], 1, 30);
+}
+
+function parseDurationSec(value: string, exerciseId: ExerciseId) {
+  const lower = value.toLowerCase();
+  const numbers = value.match(/\d+/g)?.map(Number) ?? [];
+  if (lower.includes("min")) return clampNumber((numbers[0] ?? 1) * 60, 5, 600);
+  if (lower.includes("sec") || lower.includes("hold")) return clampNumber(numbers[0] ?? 30, 5, 180);
+  if (exerciseId === "plank") return 25;
+  return 40;
 }
 
 function exercise(

@@ -37,8 +37,9 @@ export function buildCoachBrainContext(params: {
   secondsLeft: number;
   userConfirmedReady: boolean;
   recentEvent: AiCoachEvent;
+  workout?: CoachBrainContext["workout"];
 }): CoachBrainContext {
-  const { phase, visibility, exercise, analyzer, fatigue, safety, secondsLeft, userConfirmedReady, recentEvent } = params;
+  const { phase, visibility, exercise, analyzer, fatigue, safety, secondsLeft, userConfirmedReady, recentEvent, workout } = params;
   const fatigueSigns = fatigue?.signs.length
     ? fatigue.signs
     : analyzer.currentFaults.some((fault) => fault.code === "unstable_tempo")
@@ -61,6 +62,18 @@ export function buildCoachBrainContext(params: {
       cameraActive: visibility.cameraActive,
       userConfirmedReady,
       remainingTimeSec: secondsLeft
+    },
+    workout: workout ?? {
+      planId: "single-set",
+      currentStepIndex: exercise.stepIndex,
+      totalSteps: 1,
+      currentExerciseIndex: exercise.exerciseIndex,
+      totalExercises: exercise.totalExercises,
+      currentSet: exercise.setNumber,
+      totalSets: exercise.totalSets,
+      completedSets: 0,
+      completedExercises: 0,
+      restSecondsRemaining: 0
     },
     visibility,
     exercise,
@@ -90,7 +103,8 @@ export function buildCoachBrainContext(params: {
       reason: null,
       message: "",
       stoppedAtMs: null,
-      reportedBy: null
+      reportedBy: null,
+      nextAction: null
     },
     recentEvent
   };
@@ -128,7 +142,7 @@ export function fallbackCueForEvent(context: CoachBrainContext) {
   }
 
   if (recentEvent.type === "user_confirmed_ready" || recentEvent.type === "exercise_started") {
-    return `Let's begin ${exercise.name}. Focus on ${exercise.coachingFocus[0] || "controlled movement"}.`;
+    return `Let's begin ${exercise.name}, set ${exercise.setNumber} of ${exercise.totalSets}. Focus on ${exercise.coachingFocus[0] || "controlled movement"}.`;
   }
 
   if (recentEvent.type === "bad_form_detected") {
@@ -146,6 +160,10 @@ export function fallbackCueForEvent(context: CoachBrainContext) {
     return "Stop now. Sit or stand safely, breathe slowly, and do not continue this set.";
   }
 
+  if (recentEvent.type === "visibility_lost" || recentEvent.type === "workout_paused") {
+    return "I lost full-body tracking. Pause there, reset the camera, and wait for the body lock.";
+  }
+
   if (recentEvent.type === "rep_completed") {
     return `${movement.cleanReps}. Stay smooth and keep the same range.`;
   }
@@ -155,10 +173,22 @@ export function fallbackCueForEvent(context: CoachBrainContext) {
   }
 
   if (recentEvent.type === "rest_started") {
-    return `Good work. Rest for ${exercise.restSec} seconds and get ready for the next set.`;
+    return `Good work. Rest for ${context.workout.restSecondsRemaining || exercise.restSec} seconds before the next set.`;
   }
 
-  if (recentEvent.type === "session_completed") {
+  if (recentEvent.type === "rest_completed") {
+    return "Rest is complete. Get back into position and confirm when you are ready.";
+  }
+
+  if (recentEvent.type === "next_exercise_started") {
+    return `Next exercise is ${exercise.name}. Get set, then confirm when you are ready.`;
+  }
+
+  if (recentEvent.type === "set_completed") {
+    return `Set ${exercise.setNumber} complete. Stay loose and prepare for rest.`;
+  }
+
+  if (recentEvent.type === "workout_completed" || recentEvent.type === "session_completed") {
     return "Workout complete. Excellent work today. Cool down and log how you feel.";
   }
 

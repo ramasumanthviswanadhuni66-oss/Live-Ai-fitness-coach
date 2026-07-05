@@ -62,14 +62,21 @@ export type FormFault = {
 
 export type CoachEventType =
   | "session_started"
+  | "exercise_started"
   | "phase_changed"
   | "rep_completed"
   | "partial_rep"
   | "form_warning"
   | "fatigue_detected"
   | "rest_recommended"
+  | "set_completed"
   | "rest_started"
+  | "rest_completed"
+  | "next_exercise_started"
+  | "workout_paused"
+  | "visibility_lost"
   | "safety_stop"
+  | "workout_completed"
   | "session_completed";
 
 export type CoachEvent = {
@@ -126,13 +133,35 @@ export type RepRecord = {
 };
 
 export type SetSummary = {
+  stepIndex: number;
+  exerciseIndex: number;
   exerciseId: ExerciseId;
+  exerciseName: string;
+  section: string;
+  setNumber: number;
+  totalSets: number;
   targetReps: number;
+  durationSec: number;
+  restSec: number;
   cleanReps: number;
   partialReps: number;
   averageFormScore: number;
   faults: Record<FormFaultCode, number>;
   reps: RepRecord[];
+  restExtensions: number;
+  restSkipped: boolean;
+  regressed: boolean;
+  completed: boolean;
+};
+
+export type ExerciseSummary = {
+  exerciseIndex: number;
+  exerciseId: ExerciseId;
+  name: string;
+  section: string;
+  totalSets: number;
+  completedSets: number;
+  sets: SetSummary[];
 };
 
 export type SessionReport = {
@@ -140,7 +169,11 @@ export type SessionReport = {
   startedAt: string;
   updatedAt: string;
   currentSet: SetSummary;
+  setResults: SetSummary[];
+  exerciseResults: ExerciseSummary[];
   events: CoachEvent[];
+  completed: boolean;
+  stoppedReason?: string;
   readinessAdjustment: number;
   nextPlanAction: string;
   safetyStop: boolean;
@@ -177,6 +210,40 @@ export type LiveCoachSafetyState = {
   message: string;
   stoppedAtMs: number | null;
   reportedBy: "user" | "engine" | null;
+  nextAction: "stop_session" | "regress_exercise" | "extend_rest" | "end_workout" | null;
+};
+
+export type LiveWorkoutStep = {
+  stepIndex: number;
+  exerciseIndex: number;
+  totalExercises: number;
+  id: ExerciseId;
+  name: string;
+  section: string;
+  targetReps: number;
+  durationSec: number;
+  restSec: number;
+  setNumber: number;
+  totalSets: number;
+  coachingFocus: string[];
+};
+
+export type LiveWorkoutPlan = {
+  id: string;
+  name: string;
+  generatedAt: string;
+  source: "today_plan" | "deterministic_fallback" | "test";
+  steps: LiveWorkoutStep[];
+};
+
+export type LiveCoachRestState = {
+  active: boolean;
+  secondsRemaining: number;
+  baseRestSec: number;
+  extendedBySec: number;
+  canSkip: boolean;
+  nextStepIndex: number | null;
+  reason: "target_reps_met" | "timer_complete" | "fatigue_extension" | "manual" | null;
 };
 
 export type LiveCoachState = {
@@ -191,6 +258,14 @@ export type LiveCoachState = {
   userConfirmedReady: boolean;
   visibility: LiveCoachVisibility;
   activeExercise: LiveCoachExercisePlan;
+  workoutPlan: LiveWorkoutPlan;
+  currentStepIndex: number;
+  currentExerciseIndex: number;
+  currentSet: number;
+  totalSets: number;
+  completedExercises: number;
+  completedSets: number;
+  rest: LiveCoachRestState;
   coachBrain: LiveCoachBrainState;
   fatigue: LiveCoachFatigueState;
   safety: LiveCoachSafetyState;
@@ -222,6 +297,9 @@ export type LiveCoachVisibility = {
 };
 
 export type LiveCoachExercisePlan = {
+  stepIndex: number;
+  exerciseIndex: number;
+  totalExercises: number;
   id: ExerciseId;
   name: string;
   section: string;
@@ -251,7 +329,12 @@ export type AiCoachEventType =
   | "halfway_complete"
   | "set_completed"
   | "rest_started"
+  | "rest_completed"
+  | "next_exercise_started"
+  | "workout_paused"
+  | "visibility_lost"
   | "safety_stop"
+  | "workout_completed"
   | "session_completed"
   | "user_voice_input";
 
@@ -271,6 +354,18 @@ export type CoachBrainContext = {
     cameraActive: boolean;
     userConfirmedReady: boolean;
     remainingTimeSec: number;
+  };
+  workout: {
+    planId: string;
+    currentStepIndex: number;
+    totalSteps: number;
+    currentExerciseIndex: number;
+    totalExercises: number;
+    currentSet: number;
+    totalSets: number;
+    completedSets: number;
+    completedExercises: number;
+    restSecondsRemaining: number;
   };
   visibility: LiveCoachVisibility;
   exercise: LiveCoachExercisePlan;

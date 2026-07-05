@@ -1,6 +1,7 @@
 import { analyzePoseFrame, createInitialExerciseState } from "./exerciseAnalyzers";
 import { buildCoachBrainContext, createAiCoachEvent, fallbackCueForEvent } from "./coachBrain";
 import { recordEvents, createSessionReport } from "./sessionReporter";
+import { createDefaultLiveWorkoutPlan } from "../workouts/planService";
 import type {
   AiCoachEvent,
   AiCoachEventType,
@@ -9,30 +10,19 @@ import type {
   FatigueSignal,
   LiveCoachExercisePlan,
   LiveCoachFatigueState,
+  LiveCoachRestState,
   LiveCoachSafetyReason,
   LiveCoachSafetyState,
   LiveCoachSessionPhase,
   LiveCoachState,
   LiveCoachVisibility,
+  LiveWorkoutPlan,
+  LiveWorkoutStep,
   PoseAnalysisResult,
   PoseFrame,
   PoseLandmark,
   PoseLandmarkName
 } from "./types";
-
-const DEFAULT_EXERCISE: LiveCoachExercisePlan = {
-  id: "incline-push-up",
-  name: "Incline push-up",
-  section: "Strength training",
-  targetReps: 10,
-  durationSec: 35,
-  restSec: 30,
-  setNumber: 1,
-  totalSets: 3,
-  roundNumber: 1,
-  totalRounds: 1,
-  coachingFocus: ["shoulder, hip, and ankle alignment", "controlled depth", "steady breathing"]
-};
 
 const VISIBILITY_POINTS: Array<[string, PoseLandmarkName[]]> = [
   ["Head", ["nose"]],
@@ -47,36 +37,52 @@ const COACH_EVENT_COOLDOWN_MS: Partial<Record<AiCoachEventType, number>> = {
   full_body_not_visible: 8500,
   full_body_visible: 12000,
   ready_prompt: 20000,
+  exercise_started: 1500,
   rep_completed: 1800,
   bad_form_detected: 5200,
   fatigue_detected: 12000,
   rest_recommended: 12000,
-  tempo_too_fast: 9000,
   halfway_complete: 20000,
-  rest_started: 15000,
+  set_completed: 1500,
+  rest_started: 1500,
+  rest_completed: 1500,
+  next_exercise_started: 1500,
+  workout_paused: 1500,
+  visibility_lost: 0,
+  workout_completed: 0,
   session_completed: 15000
 };
 
 const FATIGUE_SIGNALS: FatigueSignal[] = ["unstable_tempo", "repeated_partial_reps", "falling_form_score", "repeated_warnings"];
 const SAFE_FORM_SCORE = 72;
 
-export function createInitialLiveCoachState(): LiveCoachState {
+export function createInitialLiveCoachState(plan: LiveWorkoutPlan = createDefaultLiveWorkoutPlan()): LiveCoachState {
+  const workoutPlan = normalizeWorkoutPlan(plan);
   const startedAt = new Date().toISOString();
+  const firstStep = workoutPlan.steps[0];
   const visibility = createInitialVisibility();
-  const analyzer = createInitialExerciseState(DEFAULT_EXERCISE.id);
+  const analyzer = createInitialExerciseState(firstStep.id);
   const greeting = createAiCoachEvent("session_opened", "Live coach session opened.", "normal", Date.now());
   const baseState: LiveCoachState = {
     frameIndex: 0,
-    exerciseId: DEFAULT_EXERCISE.id,
-    secondsLeft: DEFAULT_EXERCISE.durationSec,
+    exerciseId: firstStep.id,
+    secondsLeft: firstStep.durationSec,
     analyzer,
-    report: createSessionReport(`session-${Date.now()}`, startedAt, DEFAULT_EXERCISE.id, DEFAULT_EXERCISE.targetReps),
+    report: createSessionReport(`session-${Date.now()}`, startedAt, firstStep),
     lastCue: "Welcome back. I will check your camera view before any reps start.",
     avatarState: "idle",
     sessionPhase: "greeting",
     userConfirmedReady: false,
     visibility,
-    activeExercise: DEFAULT_EXERCISE,
+    activeExercise: stepToExercisePlan(firstStep),
+    workoutPlan,
+    currentStepIndex: firstStep.stepIndex,
+    currentExerciseIndex: firstStep.exerciseIndex,
+    currentSet: firstStep.setNumber,
+    totalSets: firstStep.totalSets,
+    completedExercises: 0,
+    completedSets: 0,
+    rest: createInactiveRestState(),
     coachBrain: {
       pendingCue: null,
       lastEventByType: {},
@@ -90,15 +96,32 @@ export function createInitialLiveCoachState(): LiveCoachState {
   return emitCoachEvent(baseState, greeting);
 }
 
-export function openLiveCoachSession(current: LiveCoachState): LiveCoachState {
+export function openLiveCoachSession(current: LiveCoachState, plan: LiveWorkoutPlan = current.workoutPlan): LiveCoachState {
+  const workoutPlan = normalizeWorkoutPlan(plan);
+  const firstStep = workoutPlan.steps[0];
+  const startedAt = new Date().toISOString();
   const next: LiveCoachState = {
     ...current,
-    secondsLeft: current.activeExercise.durationSec,
+    frameIndex: 0,
+    exerciseId: firstStep.id,
+    secondsLeft: firstStep.durationSec,
+    analyzer: createInitialExerciseState(firstStep.id),
+    report: createSessionReport(`session-${Date.now()}`, startedAt, firstStep),
+    lastCue: "Welcome back. I will check your camera view before any reps start.",
+    avatarState: "idle",
     sessionPhase: current.visibility.cameraPermissionGranted ? "full_body_check" : "camera_setup",
     userConfirmedReady: false,
-    avatarState: "idle",
-    analyzer: resetAnalyzerCycle(current.analyzer),
-    fatigue: createInitialFatigueState()
+    activeExercise: stepToExercisePlan(firstStep),
+    workoutPlan,
+    currentStepIndex: firstStep.stepIndex,
+    currentExerciseIndex: firstStep.exerciseIndex,
+    currentSet: firstStep.setNumber,
+    totalSets: firstStep.totalSets,
+    completedExercises: 0,
+    completedSets: 0,
+    rest: createInactiveRestState(),
+    fatigue: createInitialFatigueState(),
+    safety: createInitialSafetyState()
   };
   return emitCoachEvent(
     next,
@@ -126,79 +149,129 @@ export function updateLiveCoachCameraPermission(current: LiveCoachState, granted
   };
 
   if (current.safety.stopActive) {
-    return emitCoachEvent(
-      next,
-      createAiCoachEvent("safety_stop", current.safety.message, "critical", Date.now(), {
-        reason: current.safety.reason ?? ""
-      })
-    );
+    return emitCoachEvent(next, createAiCoachEvent("safety_stop", current.safety.message, "critical", Date.now(), {
+      reason: current.safety.reason ?? "",
+      nextAction: current.safety.nextAction ?? ""
+    }));
   }
 
   if (!granted) {
-    return emitCoachEvent(
-      next,
-      createAiCoachEvent("camera_permission_needed", "Camera permission is required before live coaching.", "high", Date.now())
-    );
+    return emitCoachEvent(next, createAiCoachEvent("camera_permission_needed", "Camera permission is required before live coaching.", "high", Date.now()));
   }
 
-  return emitCoachEvent(
-    next,
-    createAiCoachEvent("full_body_not_visible", "Camera is active, but full body tracking is not confirmed yet.", "normal", Date.now(), {
-      missingParts: visibility.missingParts
-    })
-  );
+  return emitCoachEvent(next, createAiCoachEvent("full_body_not_visible", "Camera is active, but full body tracking is not confirmed yet.", "normal", Date.now(), {
+    missingParts: visibility.missingParts
+  }));
 }
 
 export function confirmLiveCoachReady(current: LiveCoachState): LiveCoachState {
+  const now = Date.now();
   if (current.safety.stopActive) {
-    return emitCoachEvent(
-      { ...current, sessionPhase: "safety_stop", userConfirmedReady: false },
-      createAiCoachEvent("safety_stop", current.safety.message, "critical", Date.now(), {
-        reason: current.safety.reason ?? ""
-      })
-    );
+    return emitCoachEvent({ ...current, sessionPhase: "safety_stop", userConfirmedReady: false }, createAiCoachEvent("safety_stop", current.safety.message, "critical", now, {
+      reason: current.safety.reason ?? "",
+      nextAction: current.safety.nextAction ?? ""
+    }));
+  }
+
+  if (current.sessionPhase === "completed") {
+    return emitCoachEvent(current, createAiCoachEvent("workout_completed", "Workout is already complete.", "normal", now));
+  }
+
+  if (current.rest.active && current.rest.secondsRemaining > 0) {
+    return emitCoachEvent(current, createAiCoachEvent("rest_started", "Rest is still active before the next set can start.", "normal", now, {
+      restSec: current.rest.secondsRemaining,
+      canSkip: current.rest.canSkip
+    }));
   }
 
   if (!current.visibility.cameraPermissionGranted || !current.visibility.cameraActive) {
-    return emitCoachEvent(
-      {
-        ...current,
-        sessionPhase: "camera_setup",
-        userConfirmedReady: false
-      },
-      createAiCoachEvent("camera_permission_needed", "Camera permission is required before live coaching.", "high", Date.now())
-    );
+    return emitCoachEvent({ ...current, sessionPhase: "camera_setup", userConfirmedReady: false }, createAiCoachEvent("camera_permission_needed", "Camera permission is required before live coaching.", "high", now));
   }
 
   if (!canStartFromVisibility(current.visibility)) {
-    return emitCoachEvent(
-      {
-        ...current,
-        sessionPhase: "full_body_check",
-        userConfirmedReady: false
-      },
-      createAiCoachEvent("full_body_not_visible", "User tried to start before full-body pose lock.", "high", Date.now(), {
-        missingParts: current.visibility.missingParts
-      })
-    );
+    return emitCoachEvent({ ...current, sessionPhase: "full_body_check", userConfirmedReady: false }, createAiCoachEvent("full_body_not_visible", "User tried to start before full-body pose lock.", "high", now, {
+      missingParts: current.visibility.missingParts
+    }));
   }
 
+  const startEvent = createTruthEvent("exercise_started", current.exerciseId, now, `Started ${current.activeExercise.name} set ${current.activeExercise.setNumber}.`, {
+    ...exercisePayload(current.activeExercise),
+    completedSets: current.completedSets,
+    completedExercises: current.completedExercises
+  });
+  const analyzer = resetAnalyzerCycle(current.analyzer);
   const next: LiveCoachState = {
     ...current,
-    analyzer: resetAnalyzerCycle(current.analyzer),
+    analyzer,
     fatigue: createInitialFatigueState(),
+    rest: createInactiveRestState(),
     userConfirmedReady: true,
     sessionPhase: "exercise_active",
     secondsLeft: current.activeExercise.durationSec,
-    avatarState: "demo"
+    avatarState: "demo",
+    report: recordEvents(current.report, [startEvent], analyzer.formScore)
   };
 
-  return emitCoachEvent(
-    next,
-    createAiCoachEvent("exercise_started", "User confirmed readiness and the exercise started.", "normal", Date.now(), {
-      exercise: current.activeExercise.name
-    })
-  );
+  return emitCoachEvent(next, createAiCoachEvent("exercise_started", "User confirmed readiness and the exercise started.", "normal", now, {
+    ...exercisePayload(current.activeExercise)
+  }));
+}
+
+export function advanceLiveCoachTime(current: LiveCoachState, elapsedSec = 1, timestampMs = Date.now()): LiveCoachState {
+  if (current.safety.stopActive || current.sessionPhase === "safety_stop") return current;
+  if (current.sessionPhase === "completed") return current;
+
+  const elapsed = Math.max(0, Math.round(elapsedSec));
+  if (!elapsed) return current;
+
+  if (current.sessionPhase === "rest_period" && current.rest.active) {
+    const remaining = Math.max(0, current.rest.secondsRemaining - elapsed);
+    if (remaining > 0) {
+      return {
+        ...current,
+        secondsLeft: remaining,
+        rest: {
+          ...current.rest,
+          secondsRemaining: remaining
+        }
+      };
+    }
+    return advanceToNextStepAfterRest({
+      ...current,
+      secondsLeft: 0,
+      rest: {
+        ...current.rest,
+        secondsRemaining: 0
+      }
+    }, timestampMs, false);
+  }
+
+  if (current.sessionPhase === "exercise_active" && current.userConfirmedReady) {
+    const secondsLeft = Math.max(0, current.secondsLeft - elapsed);
+    const next = { ...current, secondsLeft };
+    if (secondsLeft <= 0) return completeCurrentSet(next, [], timestampMs, "timer_complete");
+    return next;
+  }
+
+  return current;
+}
+
+export function skipLiveCoachRest(current: LiveCoachState, timestampMs = Date.now()): LiveCoachState {
+  if (current.sessionPhase !== "rest_period" || !current.rest.active) return current;
+  if (!current.rest.canSkip || !canStartFromVisibility(current.visibility)) {
+    return emitCoachEvent(current, createAiCoachEvent(!canStartFromVisibility(current.visibility) ? "full_body_not_visible" : "rest_recommended", "Rest cannot be skipped safely right now.", "high", timestampMs, {
+      restSec: current.rest.secondsRemaining,
+      missingParts: current.visibility.missingParts
+    }));
+  }
+  return advanceToNextStepAfterRest({
+    ...current,
+    secondsLeft: 0,
+    rest: {
+      ...current.rest,
+      secondsRemaining: 0
+    }
+  }, timestampMs, true);
 }
 
 export function reportLiveCoachSafetyConcern(current: LiveCoachState, reason: LiveCoachSafetyReason): LiveCoachState {
@@ -209,9 +282,14 @@ export function reportLiveCoachSafetyConcern(current: LiveCoachState, reason: Li
     reason,
     message,
     stoppedAtMs: now,
-    reportedBy: "user"
+    reportedBy: "user",
+    nextAction: safetyNextAction(reason)
   };
-  const truthEvent = createTruthEvent("safety_stop", current.exerciseId, now, message, { reason });
+  const truthEvent = createTruthEvent("safety_stop", current.exerciseId, now, message, {
+    reason,
+    nextAction: safety.nextAction ?? "",
+    ...exercisePayload(current.activeExercise)
+  });
   const next: LiveCoachState = {
     ...current,
     safety,
@@ -219,15 +297,14 @@ export function reportLiveCoachSafetyConcern(current: LiveCoachState, reason: Li
     sessionPhase: "safety_stop",
     avatarState: "correcting",
     analyzer: resetAnalyzerCycle(current.analyzer),
+    rest: createInactiveRestState(),
     report: recordEvents(current.report, [truthEvent], current.analyzer.formScore)
   };
 
-  return emitCoachEvent(
-    next,
-    createAiCoachEvent("safety_stop", message, "critical", now, {
-      reason
-    })
-  );
+  return emitCoachEvent(next, createAiCoachEvent("safety_stop", message, "critical", now, {
+    reason,
+    nextAction: safety.nextAction ?? ""
+  }));
 }
 
 export function markLiveCoachCueHandled(current: LiveCoachState, cueId: string): LiveCoachState {
@@ -244,7 +321,7 @@ export function markLiveCoachCueHandled(current: LiveCoachState, cueId: string):
 
 export function advanceDemoLiveCoach(current: LiveCoachState): LiveCoachState {
   const nextFrameIndex = current.frameIndex + 1;
-  const frame = createDemoPushUpFrame(nextFrameIndex, Date.now());
+  const frame = createDemoFrameForExercise(current.activeExercise.id, nextFrameIndex, Date.now());
   return ingestCameraPoseFrame(current, frame);
 }
 
@@ -267,7 +344,7 @@ export function ingestCameraPoseFrame(current: LiveCoachState, frame: PoseFrame)
   let analyzer = analysis.state;
 
   if (current.safety.stopActive) {
-    const next: LiveCoachState = {
+    return {
       ...current,
       frameIndex: current.frameIndex + 1,
       visibility,
@@ -276,55 +353,200 @@ export function ingestCameraPoseFrame(current: LiveCoachState, frame: PoseFrame)
       sessionPhase: "safety_stop",
       avatarState: "correcting"
     };
-    return next;
   }
 
   if (readinessLostDuringActive) {
     userConfirmedReady = false;
     analyzer = resetAnalyzerCycle(analyzer);
     truthEvents.push(
-      createTruthEvent("form_warning", current.exerciseId, frame.timestampMs, "Full body visibility was lost during the active exercise.", {
+      createTruthEvent("visibility_lost", current.exerciseId, frame.timestampMs, "Full body visibility was lost during the active exercise.", {
         fault: "low_visibility",
         severity: "critical",
-        missingParts: visibility.missingParts
+        missingParts: visibility.missingParts,
+        ...exercisePayload(current.activeExercise)
+      }),
+      createTruthEvent("workout_paused", current.exerciseId, frame.timestampMs, "Workout paused until full-body tracking returns.", {
+        reason: "visibility_lost",
+        ...exercisePayload(current.activeExercise)
       })
     );
   }
 
   const fatigue = updateFatigueState(current.fatigue, analyzer, truthEvents, frame.timestampMs, canCount);
-  const targetReached = canCount && analyzer.cleanRepCount >= current.activeExercise.targetReps;
-  const timerEnded = canCount && secondsLeft <= 0;
-  const restDue = targetReached || timerEnded;
-
-  if (restDue) {
-    secondsLeft = current.activeExercise.restSec;
-    truthEvents.push(
-      createTruthEvent("rest_started", current.exerciseId, frame.timestampMs, targetReached ? "Target reps met. Rest period started." : "Exercise timer ended. Rest period started.", {
-        restSec: current.activeExercise.restSec,
-        targetReached
-      })
-    );
-  }
-
-  const report = recordEvents(current.report, truthEvents, analyzer.formScore);
-  const sessionPhase = nextPhaseFromTruth(current, visibility, userConfirmedReady, restDue);
-  let next: LiveCoachState = {
+  const baseNext: LiveCoachState = {
     ...current,
     frameIndex: current.frameIndex + 1,
     secondsLeft,
     analyzer,
-    report,
     visibility,
     fatigue,
     userConfirmedReady,
-    sessionPhase,
-    avatarState: avatarStateFromTruth(sessionPhase, truthEvents, userConfirmedReady)
+    sessionPhase: nextPhaseFromTruth(current, visibility, userConfirmedReady),
+    avatarState: avatarStateFromTruth(nextPhaseFromTruth(current, visibility, userConfirmedReady), truthEvents, userConfirmedReady)
   };
 
-  const event = selectAiCoachEvent(current, next, truthEvents, readinessLostDuringActive);
+  if (readinessLostDuringActive) {
+    const paused = {
+      ...baseNext,
+      sessionPhase: "full_body_check" as LiveCoachSessionPhase,
+      avatarState: "correcting" as LiveCoachState["avatarState"],
+      report: recordEvents(current.report, truthEvents, analyzer.formScore)
+    };
+    return emitSelectedCoachEvent(current, paused, truthEvents, true);
+  }
+
+  const targetReached = canCount && current.activeExercise.targetReps > 0 && analyzer.cleanRepCount >= current.activeExercise.targetReps;
+  const timerEnded = canCount && secondsLeft <= 0;
+  if (targetReached || timerEnded) {
+    return completeCurrentSet(baseNext, truthEvents, frame.timestampMs, targetReached ? "target_reps_met" : "timer_complete");
+  }
+
+  const report = recordEvents(current.report, truthEvents, analyzer.formScore);
+  const next = {
+    ...baseNext,
+    report
+  };
+  return emitSelectedCoachEvent(current, next, truthEvents, false);
+}
+
+function completeCurrentSet(current: LiveCoachState, priorEvents: CoachEvent[], timestampMs: number, reason: LiveCoachRestState["reason"]): LiveCoachState {
+  if (current.sessionPhase === "completed" || current.sessionPhase === "safety_stop") return current;
+  const nextStep = current.workoutPlan.steps[current.currentStepIndex + 1] ?? null;
+  const completedSets = current.completedSets + 1;
+  const completedExercises = current.activeExercise.setNumber === current.activeExercise.totalSets ? current.completedExercises + 1 : current.completedExercises;
+  const extensionSec = restExtensionSeconds(current.fatigue, current.analyzer);
+  const setCompleted = createTruthEvent("set_completed", current.exerciseId, timestampMs, `${current.activeExercise.name} set ${current.activeExercise.setNumber} completed.`, {
+    ...exercisePayload(current.activeExercise),
+    cleanReps: current.analyzer.cleanRepCount,
+    partialReps: current.analyzer.partialRepCount,
+    formScore: current.analyzer.formScore,
+    completedSets,
+    completedExercises
+  });
+  const events = [...priorEvents, setCompleted];
+
+  if (extensionSec > 0 && !events.some((item) => item.type === "rest_recommended")) {
+    events.push(createTruthEvent("rest_recommended", current.exerciseId, timestampMs, "Rest extended because movement quality dropped.", {
+      ...exercisePayload(current.activeExercise),
+      extended: true,
+      extensionSec,
+      formScore: current.analyzer.formScore
+    }));
+  }
+
+  if (!nextStep) {
+    events.push(createTruthEvent("workout_completed", current.exerciseId, timestampMs, "All live workout steps completed.", {
+      completedSets,
+      completedExercises,
+      totalSteps: current.workoutPlan.steps.length
+    }));
+    const report = recordEvents(current.report, events, current.analyzer.formScore);
+    const next: LiveCoachState = {
+      ...current,
+      completedSets,
+      completedExercises,
+      secondsLeft: 0,
+      rest: createInactiveRestState(),
+      userConfirmedReady: false,
+      sessionPhase: "completed",
+      avatarState: "idle",
+      report
+    };
+    return emitSelectedCoachEvent(current, next, events, false);
+  }
+
+  const baseRestSec = current.activeExercise.restSec;
+  const restSeconds = baseRestSec + extensionSec;
+  events.push(createTruthEvent("rest_started", current.exerciseId, timestampMs, "Rest period started after set completion.", {
+    ...exercisePayload(current.activeExercise),
+    restSec: restSeconds,
+    baseRestSec,
+    extensionSec,
+    nextStepIndex: nextStep.stepIndex
+  }));
+  const report = recordEvents(current.report, events, current.analyzer.formScore);
+  const next: LiveCoachState = {
+    ...current,
+    completedSets,
+    completedExercises,
+    secondsLeft: restSeconds,
+    rest: {
+      active: true,
+      secondsRemaining: restSeconds,
+      baseRestSec,
+      extendedBySec: extensionSec,
+      canSkip: extensionSec === 0 && !current.fatigue.restRecommended,
+      nextStepIndex: nextStep.stepIndex,
+      reason
+    },
+    userConfirmedReady: false,
+    sessionPhase: "rest_period",
+    avatarState: "rest",
+    report
+  };
+  return emitSelectedCoachEvent(current, next, events, false);
+}
+
+function advanceToNextStepAfterRest(current: LiveCoachState, timestampMs: number, skipped: boolean): LiveCoachState {
+  const nextStep = current.rest.nextStepIndex === null ? null : current.workoutPlan.steps[current.rest.nextStepIndex];
+  if (!nextStep) {
+    const completed = createTruthEvent("workout_completed", current.exerciseId, timestampMs, "Workout completed after final rest.", {
+      completedSets: current.completedSets,
+      completedExercises: current.completedExercises
+    });
+    const report = recordEvents(current.report, [completed], current.analyzer.formScore);
+    const next = {
+      ...current,
+      secondsLeft: 0,
+      rest: createInactiveRestState(),
+      sessionPhase: "completed" as LiveCoachSessionPhase,
+      report
+    };
+    return emitSelectedCoachEvent(current, next, [completed], false);
+  }
+
+  const restCompleted = createTruthEvent("rest_completed", current.exerciseId, timestampMs, skipped ? "Rest skipped by user." : "Rest countdown completed.", {
+    ...exercisePayload(current.activeExercise),
+    skipped,
+    nextStepIndex: nextStep.stepIndex
+  });
+  const nextExerciseEvent = createTruthEvent(
+    nextStep.exerciseIndex === current.currentExerciseIndex ? "exercise_started" : "next_exercise_started",
+    nextStep.id,
+    timestampMs,
+    nextStep.exerciseIndex === current.currentExerciseIndex ? `Next set ready for ${nextStep.name}.` : `Next exercise ready: ${nextStep.name}.`,
+    {
+      ...stepPayload(nextStep),
+      previousStepIndex: current.currentStepIndex
+    }
+  );
+  const analyzer = createInitialExerciseState(nextStep.id);
+  const report = recordEvents(current.report, [restCompleted, nextExerciseEvent], analyzer.formScore);
+  const visibilityReady = canStartFromVisibility(current.visibility);
+  const next: LiveCoachState = {
+    ...current,
+    exerciseId: nextStep.id,
+    activeExercise: stepToExercisePlan(nextStep),
+    currentStepIndex: nextStep.stepIndex,
+    currentExerciseIndex: nextStep.exerciseIndex,
+    currentSet: nextStep.setNumber,
+    totalSets: nextStep.totalSets,
+    analyzer,
+    fatigue: createInitialFatigueState(),
+    rest: createInactiveRestState(),
+    secondsLeft: nextStep.durationSec,
+    userConfirmedReady: false,
+    sessionPhase: visibilityReady ? (nextStep.exerciseIndex === current.currentExerciseIndex ? "waiting_for_user_ready" : "next_exercise") : "full_body_check",
+    avatarState: "idle",
+    report
+  };
+  return emitSelectedCoachEvent(current, next, [restCompleted, nextExerciseEvent], false);
+}
+
+function emitSelectedCoachEvent(current: LiveCoachState, next: LiveCoachState, events: CoachEvent[], readinessLostDuringActive: boolean): LiveCoachState {
+  const event = selectAiCoachEvent(current, next, events, readinessLostDuringActive);
   if (!event) return next;
-  next = emitCoachEvent(next, event);
-  return next;
+  return emitCoachEvent(next, event);
 }
 
 function createInitialVisibility(): LiveCoachVisibility {
@@ -359,7 +581,20 @@ function createInitialSafetyState(): LiveCoachSafetyState {
     reason: null,
     message: "",
     stoppedAtMs: null,
-    reportedBy: null
+    reportedBy: null,
+    nextAction: null
+  };
+}
+
+function createInactiveRestState(): LiveCoachRestState {
+  return {
+    active: false,
+    secondsRemaining: 0,
+    baseRestSec: 0,
+    extendedBySec: 0,
+    canSkip: false,
+    nextStepIndex: null,
+    reason: null
   };
 }
 
@@ -388,21 +623,40 @@ function canStartFromVisibility(visibility: LiveCoachVisibility) {
   return visibility.cameraPermissionGranted && visibility.cameraActive && visibility.fullBodyVisible && visibility.trackingActive;
 }
 
-function nextPhaseFromTruth(current: LiveCoachState, visibility: LiveCoachVisibility, userConfirmedReady: boolean, restDue: boolean): LiveCoachSessionPhase {
+function nextPhaseFromTruth(current: LiveCoachState, visibility: LiveCoachVisibility, userConfirmedReady: boolean): LiveCoachSessionPhase {
   if (current.safety.stopActive) return "safety_stop";
+  if (current.sessionPhase === "completed") return "completed";
+  if (current.rest.active) return "rest_period";
   if (!visibility.cameraPermissionGranted || !visibility.cameraActive) return "camera_setup";
   if (!visibility.userVisible || !visibility.fullBodyVisible || !visibility.trackingActive) return "full_body_check";
-  if (current.sessionPhase === "rest_period" || restDue) return "rest_period";
-  if (!userConfirmedReady) return "waiting_for_user_ready";
+  if (!userConfirmedReady) return current.sessionPhase === "next_exercise" ? "next_exercise" : "waiting_for_user_ready";
   return "exercise_active";
 }
 
 function selectAiCoachEvent(current: LiveCoachState, next: LiveCoachState, events: CoachEvent[], readinessLostDuringActive: boolean): AiCoachEvent | null {
   const now = Date.now();
+  const eventPayload = {
+    ...exercisePayload(next.activeExercise),
+    completedSets: next.completedSets,
+    completedExercises: next.completedExercises,
+    restSec: next.rest.secondsRemaining
+  };
 
   if (next.safety.stopActive && current.sessionPhase !== "safety_stop") {
     return createAiCoachEvent("safety_stop", next.safety.message, "critical", now, {
-      reason: next.safety.reason ?? ""
+      reason: next.safety.reason ?? "",
+      nextAction: next.safety.nextAction ?? ""
+    });
+  }
+
+  if (events.some((item) => item.type === "workout_completed")) {
+    return createAiCoachEvent("workout_completed", "All live workout steps are complete.", "critical", now, eventPayload);
+  }
+
+  if (events.some((item) => item.type === "visibility_lost") || readinessLostDuringActive) {
+    return createAiCoachEvent("visibility_lost", "Full body visibility was lost during active exercise.", "critical", now, {
+      ...eventPayload,
+      missingParts: next.visibility.missingParts
     });
   }
 
@@ -410,8 +664,8 @@ function selectAiCoachEvent(current: LiveCoachState, next: LiveCoachState, event
     return createAiCoachEvent("camera_permission_needed", "Camera permission is required before live coaching.", "high", now);
   }
 
-  if (readinessLostDuringActive || !next.visibility.fullBodyVisible) {
-    return createAiCoachEvent("full_body_not_visible", readinessLostDuringActive ? "Full body visibility was lost during active exercise." : "Full body is not visible or pose tracking is unstable.", readinessLostDuringActive ? "critical" : "normal", now, {
+  if (!next.visibility.fullBodyVisible) {
+    return createAiCoachEvent("full_body_not_visible", "Full body is not visible or pose tracking is unstable.", "normal", now, {
       missingParts: next.visibility.missingParts
     });
   }
@@ -420,14 +674,22 @@ function selectAiCoachEvent(current: LiveCoachState, next: LiveCoachState, event
     return createAiCoachEvent("full_body_visible", "Full body became visible and trackable.", "normal", now);
   }
 
-  if (!current.userConfirmedReady && next.sessionPhase === "waiting_for_user_ready") {
+  if (events.some((item) => item.type === "rest_completed")) {
+    const nextExercise = events.find((item) => item.type === "next_exercise_started");
+    if (nextExercise) return createAiCoachEvent("next_exercise_started", "Rest is complete and the next exercise is ready.", "normal", now, eventPayload);
+    return createAiCoachEvent("rest_completed", "Rest is complete and the next set is ready.", "normal", now, eventPayload);
+  }
+
+  if (!current.userConfirmedReady && (next.sessionPhase === "waiting_for_user_ready" || next.sessionPhase === "next_exercise")) {
     return createAiCoachEvent("ready_prompt", "Pose lock is stable. The coach should ask for user readiness.", "normal", now);
   }
 
-  if (current.sessionPhase !== "rest_period" && next.sessionPhase === "rest_period") {
-    return createAiCoachEvent("rest_started", "Exercise target or timer ended and rest started.", "normal", now, {
-      restSec: next.activeExercise.restSec
-    });
+  if (events.some((item) => item.type === "rest_started")) {
+    return createAiCoachEvent("rest_started", "Set completed and rest started.", "normal", now, eventPayload);
+  }
+
+  if (events.some((item) => item.type === "set_completed")) {
+    return createAiCoachEvent("set_completed", "Movement analyzer completed the current set.", "normal", now, eventPayload);
   }
 
   if (!next.userConfirmedReady || next.sessionPhase !== "exercise_active") return null;
@@ -437,6 +699,7 @@ function selectAiCoachEvent(current: LiveCoachState, next: LiveCoachState, event
   if (restRecommended || fatigue) {
     const source = restRecommended ?? fatigue;
     return createAiCoachEvent("fatigue_detected", "Movement quality suggests fatigue and rest should be considered.", "high", now, {
+      ...eventPayload,
       analyzerMessage: source?.message ?? "",
       extended: restRecommended?.payload?.extended === true
     });
@@ -446,6 +709,7 @@ function selectAiCoachEvent(current: LiveCoachState, next: LiveCoachState, event
   const partial = events.find((item) => item.type === "partial_rep");
   if (formWarning || partial) {
     return createAiCoachEvent("bad_form_detected", formWarning ? "Movement analyzer detected a form issue." : "Movement analyzer detected a partial repetition.", formWarning?.payload?.severity === "critical" ? "critical" : "high", now, {
+      ...eventPayload,
       analyzerMessage: formWarning?.message ?? partial?.message ?? "",
       fault: String(formWarning?.payload?.fault || partial?.payload?.fault || "")
     });
@@ -453,9 +717,10 @@ function selectAiCoachEvent(current: LiveCoachState, next: LiveCoachState, event
 
   const repCompleted = events.find((item) => item.type === "rep_completed");
   if (repCompleted) {
-    const halfway = next.analyzer.cleanRepCount >= Math.ceil(next.activeExercise.targetReps / 2) && current.analyzer.cleanRepCount < Math.ceil(current.activeExercise.targetReps / 2);
-    if (halfway) return createAiCoachEvent("halfway_complete", "User reached the halfway point for this set.", "normal", now);
+    const halfway = next.activeExercise.targetReps > 0 && next.analyzer.cleanRepCount >= Math.ceil(next.activeExercise.targetReps / 2) && current.analyzer.cleanRepCount < Math.ceil(current.activeExercise.targetReps / 2);
+    if (halfway) return createAiCoachEvent("halfway_complete", "User reached the halfway point for this set.", "normal", now, eventPayload);
     return createAiCoachEvent("rep_completed", "Movement analyzer counted a clean repetition.", "normal", now, {
+      ...eventPayload,
       cleanReps: next.analyzer.cleanRepCount,
       targetReps: next.activeExercise.targetReps
     });
@@ -479,7 +744,19 @@ function emitCoachEvent(current: LiveCoachState, event: AiCoachEvent): LiveCoach
     safety: current.safety,
     secondsLeft: current.secondsLeft,
     userConfirmedReady: current.userConfirmedReady,
-    recentEvent: event
+    recentEvent: event,
+    workout: {
+      planId: current.workoutPlan.id,
+      currentStepIndex: current.currentStepIndex,
+      totalSteps: current.workoutPlan.steps.length,
+      currentExerciseIndex: current.currentExerciseIndex,
+      totalExercises: current.activeExercise.totalExercises,
+      currentSet: current.currentSet,
+      totalSets: current.totalSets,
+      completedSets: current.completedSets,
+      completedExercises: current.completedExercises,
+      restSecondsRemaining: current.rest.secondsRemaining
+    }
   });
   const fallbackText = fallbackCueForEvent(context);
   return {
@@ -506,7 +783,7 @@ function emitCoachEvent(current: LiveCoachState, event: AiCoachEvent): LiveCoach
 function avatarStateFromTruth(phase: LiveCoachSessionPhase, events: CoachEvent[], userConfirmedReady: boolean): LiveCoachState["avatarState"] {
   if (phase === "rest_period") return "rest";
   if (phase === "safety_stop") return "correcting";
-  if (events.some((item) => item.type === "form_warning" || item.type === "partial_rep" || item.type === "rest_recommended")) return "correcting";
+  if (events.some((item) => item.type === "form_warning" || item.type === "partial_rep" || item.type === "rest_recommended" || item.type === "visibility_lost")) return "correcting";
   if (events.some((item) => item.type === "rep_completed")) return "counting";
   if (userConfirmedReady) return "demo";
   return "idle";
@@ -558,7 +835,7 @@ function updateFatigueState(previous: LiveCoachFatigueState, analyzer: ExerciseA
       : previous.partialRepStreak;
   const hasFormWarning = events.some((item) => item.type === "form_warning" && item.payload?.fault !== "low_visibility");
   const warningStreak = hasFormWarning ? previous.warningStreak + 1 : analyzer.formScore >= 88 ? 0 : previous.warningStreak;
-  const signs = new Set<FatigueSignal>();
+  const signs = new Set<FatigueSignal>(previous.detected || previous.restRecommended ? previous.signs : []);
 
   for (const item of events) {
     const rawSigns = Array.isArray(item.payload?.signs) ? item.payload?.signs : [];
@@ -572,9 +849,9 @@ function updateFatigueState(previous: LiveCoachFatigueState, analyzer: ExerciseA
   if (history.length >= 4 && history[0] - history[history.length - 1] >= 12 && history[history.length - 1] < 85) signs.add("falling_form_score");
   if (warningStreak >= 3) signs.add("repeated_warnings");
 
-  const detected = signs.size > 0;
-  const restRecommended = detected && (events.some((item) => item.type === "rest_recommended") || partialRepStreak >= 2 || warningStreak >= 3 || analyzer.formScore < 82);
-  const extendedRestRecommended = restRecommended && (analyzer.formScore < SAFE_FORM_SCORE || events.some((item) => item.type === "rest_recommended" && item.payload?.extended === true));
+  const detected = signs.size > 0 || previous.detected;
+  const restRecommended = previous.restRecommended || (detected && (events.some((item) => item.type === "rest_recommended") || partialRepStreak >= 2 || warningStreak >= 3 || analyzer.formScore < 82));
+  const extendedRestRecommended = previous.extendedRestRecommended || (restRecommended && (analyzer.formScore < SAFE_FORM_SCORE || events.some((item) => item.type === "rest_recommended" && item.payload?.extended === true)));
 
   return {
     detected,
@@ -591,6 +868,67 @@ function updateFatigueState(previous: LiveCoachFatigueState, analyzer: ExerciseA
 
 function isFatigueSignal(value: unknown): value is FatigueSignal {
   return typeof value === "string" && FATIGUE_SIGNALS.includes(value as FatigueSignal);
+}
+
+function restExtensionSeconds(fatigue: LiveCoachFatigueState, analyzer: ExerciseAnalyzerState) {
+  if (fatigue.extendedRestRecommended || analyzer.formScore < SAFE_FORM_SCORE) return 30;
+  if (fatigue.restRecommended || fatigue.detected) return 15;
+  return 0;
+}
+
+function normalizeWorkoutPlan(plan: LiveWorkoutPlan): LiveWorkoutPlan {
+  return plan.steps.length ? plan : createDefaultLiveWorkoutPlan();
+}
+
+function stepToExercisePlan(step: LiveWorkoutStep): LiveCoachExercisePlan {
+  return {
+    stepIndex: step.stepIndex,
+    exerciseIndex: step.exerciseIndex,
+    totalExercises: step.totalExercises,
+    id: step.id,
+    name: step.name,
+    section: step.section,
+    targetReps: step.targetReps,
+    durationSec: step.durationSec,
+    restSec: step.restSec,
+    setNumber: step.setNumber,
+    totalSets: step.totalSets,
+    roundNumber: 1,
+    totalRounds: 1,
+    coachingFocus: step.coachingFocus
+  };
+}
+
+function exercisePayload(exercise: LiveCoachExercisePlan): CoachEvent["payload"] {
+  return {
+    stepIndex: exercise.stepIndex,
+    exerciseIndex: exercise.exerciseIndex,
+    totalExercises: exercise.totalExercises,
+    exerciseId: exercise.id,
+    exerciseName: exercise.name,
+    section: exercise.section,
+    targetReps: exercise.targetReps,
+    durationSec: exercise.durationSec,
+    restSec: exercise.restSec,
+    setNumber: exercise.setNumber,
+    totalSets: exercise.totalSets
+  };
+}
+
+function stepPayload(step: LiveWorkoutStep): CoachEvent["payload"] {
+  return {
+    stepIndex: step.stepIndex,
+    exerciseIndex: step.exerciseIndex,
+    totalExercises: step.totalExercises,
+    exerciseId: step.id,
+    exerciseName: step.name,
+    section: step.section,
+    targetReps: step.targetReps,
+    durationSec: step.durationSec,
+    restSec: step.restSec,
+    setNumber: step.setNumber,
+    totalSets: step.totalSets
+  };
 }
 
 function createTruthEvent(type: CoachEvent["type"], exerciseId: CoachEvent["exerciseId"], timestampMs: number, message: string, payload?: CoachEvent["payload"]): CoachEvent {
@@ -623,6 +961,17 @@ function safetyMessage(reason: LiveCoachSafetyReason) {
   return messages[reason];
 }
 
+function safetyNextAction(reason: LiveCoachSafetyReason): LiveCoachSafetyState["nextAction"] {
+  if (reason === "sharp_pain") return "regress_exercise";
+  if (reason === "dizziness" || reason === "breathing_distress") return "end_workout";
+  return "stop_session";
+}
+
+function createDemoFrameForExercise(exerciseId: LiveCoachExercisePlan["id"], frameIndex: number, timestampMs: number): PoseFrame {
+  if (exerciseId === "bodyweight-squat") return createDemoSquatFrame(frameIndex, timestampMs);
+  return createDemoPushUpFrame(frameIndex, timestampMs);
+}
+
 function createDemoPushUpFrame(frameIndex: number, timestampMs: number): PoseFrame {
   const cycle = frameIndex % 5;
   const bendByCycle = [0, 0.45, 1, 0.55, 0] as const;
@@ -632,14 +981,8 @@ function createDemoPushUpFrame(frameIndex: number, timestampMs: number): PoseFra
   const visibility = 0.96;
 
   const point = (x: number, y: number, z = 0): PoseLandmark => ({ x, y, z, score: visibility, visibility });
-  const leftWrist = {
-    x: lerp(0.36, 0.46, bend),
-    y: lerp(0.65, 0.56, bend)
-  };
-  const rightWrist = {
-    x: lerp(0.64, 0.54, bend),
-    y: lerp(0.65, 0.56, bend)
-  };
+  const leftWrist = { x: lerp(0.36, 0.46, bend), y: lerp(0.65, 0.56, bend) };
+  const rightWrist = { x: lerp(0.64, 0.54, bend), y: lerp(0.65, 0.56, bend) };
 
   return {
     timestampMs,
@@ -654,6 +997,33 @@ function createDemoPushUpFrame(frameIndex: number, timestampMs: number): PoseFra
       right_wrist: point(rightWrist.x, rightWrist.y),
       left_hip: point(0.44, hipY),
       right_hip: point(0.56, hipY),
+      left_knee: point(0.445, 0.72),
+      right_knee: point(0.555, 0.72),
+      left_ankle: point(0.45, 0.85),
+      right_ankle: point(0.55, 0.85)
+    }
+  };
+}
+
+function createDemoSquatFrame(frameIndex: number, timestampMs: number): PoseFrame {
+  const cycle = frameIndex % 5;
+  const depthByCycle = [0, 0.45, 1, 0.55, 0] as const;
+  const depth = depthByCycle[cycle];
+  const visibility = 0.96;
+  const point = (x: number, y: number, z = 0): PoseLandmark => ({ x, y, z, score: visibility, visibility });
+  return {
+    timestampMs,
+    source: "demo",
+    landmarks: {
+      nose: point(0.5, 0.25),
+      left_shoulder: point(0.42, 0.35 + depth * 0.08),
+      right_shoulder: point(0.58, 0.35 + depth * 0.08),
+      left_elbow: point(0.36, 0.5),
+      right_elbow: point(0.64, 0.5),
+      left_wrist: point(0.3, 0.65),
+      right_wrist: point(0.7, 0.65),
+      left_hip: point(0.44, 0.58 + depth * 0.12),
+      right_hip: point(0.56, 0.58 + depth * 0.12),
       left_knee: point(0.445, 0.72),
       right_knee: point(0.555, 0.72),
       left_ankle: point(0.45, 0.85),
