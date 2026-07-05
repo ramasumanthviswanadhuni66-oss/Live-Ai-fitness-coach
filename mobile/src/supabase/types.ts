@@ -20,6 +20,7 @@ export type WorkoutPlanPayload = {
   plan: JsonRecord;
   status?: "active" | "archived" | "draft";
   source?: string;
+  planVersion?: string;
 };
 
 export type DailyActivityPayload = {
@@ -67,6 +68,9 @@ export type WorkoutCompletionPayload = {
   completedOn: string;
   weekNumber?: number;
   dayNumber?: number;
+  dayId?: string;
+  sessionId?: string;
+  planVersion?: string;
   status?: "completed" | "partial" | "skipped";
   summary?: JsonRecord;
 };

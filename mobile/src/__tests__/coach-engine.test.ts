@@ -6,13 +6,14 @@ import {
   confirmLiveCoachReady,
   createInitialLiveCoachState,
   ingestCameraPoseFrame,
+  openLiveCoachSession,
   reportLiveCoachSafetyConcern,
   updateLiveCoachCameraPermission
 } from '../coach/liveCoachRuntime';
 import { createSessionReport, recordEvents } from '../coach/sessionReporter';
 import { cueFromEvents } from '../coach/voiceCoach';
 import { toSupabaseRows } from '../storage/sessionStore';
-import { buildLiveWorkoutPlan } from '../workouts/planService';
+import { buildLiveWorkoutPlan, createLiveWorkoutPlanFromWeeklyDay, normalizeWeeklyWorkoutPlan } from '../workouts/planService';
 import type { CoachEvent, LiveWorkoutPlan, PoseFrame, PoseLandmark } from '../coach/types';
 
 function point(x: number, y: number, visibility = 0.96): PoseLandmark {
@@ -317,6 +318,35 @@ describe('Live AI Fitness Coach deterministic engine', () => {
       expect(state.coachBrain.pendingCue?.event.type).toBe('exercise_started');
     });
 
+    test('opens Live Coach with the selected weekly plan day instead of fallback', () => {
+      const weeklyPlan = normalizeWeeklyWorkoutPlan({
+        planVersion: '0.5',
+        planLengthWeeks: 1,
+        daysPerWeek: 1,
+        weeks: [{
+          weekNumber: 1,
+          days: [{
+            dayId: 'selected-live-day',
+            dayNumber: 1,
+            title: 'Selected squat day',
+            focus: 'Lower body',
+            status: 'planned',
+            exercises: [
+              { name: 'Bodyweight squat', section: 'Strength', durationOrReps: '1 rep', sets: 1, restSeconds: 0 },
+              { name: 'Plank', section: 'Core', durationOrReps: '10 sec', sets: 1, restSeconds: 0 }
+            ]
+          }]
+        }]
+      });
+      const livePlan = createLiveWorkoutPlanFromWeeklyDay(weeklyPlan.weeks[0].days[0], weeklyPlan);
+      const state = openLiveCoachSession(createInitialLiveCoachState(), livePlan);
+
+      expect(state.workoutPlan.dayId).toBe('selected-live-day');
+      expect(state.activeExercise.id).toBe('bodyweight-squat');
+      expect(state.activeExercise.name).toBe('Bodyweight squat');
+      expect(state.activeExercise.workoutTitle).toBe('Selected squat day');
+    });
+
     test('does not count reps while waiting for readiness', () => {
       let state = readyLiveCoachState();
       state = ingestCameraPoseFrame(state, pushupBottom(1300));
@@ -403,6 +433,38 @@ describe('Live AI Fitness Coach deterministic engine', () => {
       expect(state.report.setResults).toHaveLength(1);
       expect(state.report.events.some((event) => event.type === 'set_completed')).toBe(true);
       expect(state.report.events.some((event) => event.type === 'rest_started')).toBe(true);
+    });
+
+    test('timer_only weekly exercise completes by timer without rep counting', () => {
+      const weeklyPlan = normalizeWeeklyWorkoutPlan({
+        planVersion: '0.5',
+        planLengthWeeks: 1,
+        daysPerWeek: 1,
+        weeks: [{
+          weekNumber: 1,
+          days: [{
+            dayId: 'timer-day',
+            dayNumber: 1,
+            title: 'Timer-only day',
+            focus: 'Stamina',
+            status: 'planned',
+            exercises: [
+              { name: 'Mountain climbers', section: 'Stamina', durationOrReps: '10 sec', sets: 1, restSeconds: 0 }
+            ]
+          }]
+        }]
+      });
+      let state = readyLiveCoachState(createLiveWorkoutPlanFromWeeklyDay(weeklyPlan.weeks[0].days[0], weeklyPlan));
+      state = confirmLiveCoachReady(state);
+
+      expect(state.activeExercise.analyzerSupport).toBe('timer_only');
+      state = ingestCameraPoseFrame(state, pushupBottom(1100));
+      state = advanceLiveCoachTime(state, 10, 4100);
+
+      expect(state.sessionPhase).toBe('completed');
+      expect(state.analyzer.cleanRepCount).toBe(0);
+      expect(state.report.setResults[0].cleanReps).toBe(0);
+      expect(state.report.setResults[0].analyzerSupport).toBe('timer_only');
     });
 
     test('rest countdown moves to the next set and requires user confirmation', () => {

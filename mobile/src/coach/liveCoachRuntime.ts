@@ -328,10 +328,12 @@ export function advanceDemoLiveCoach(current: LiveCoachState): LiveCoachState {
 }
 
 export function ingestCameraPoseFrame(current: LiveCoachState, frame: PoseFrame): LiveCoachState {
-  const rawAnalysis = analyzePoseFrame(current.analyzer, frame);
+  const timerOnly = current.activeExercise.analyzerSupport === "timer_only";
+  const rawAnalysis = timerOnly ? observeTimerOnlyFrame(current.analyzer, frame) : analyzePoseFrame(current.analyzer, frame);
   const visibility = visibilityFromFrame(frame, rawAnalysis, current.visibility);
   const readinessLostDuringActive = current.sessionPhase === "exercise_active" && current.userConfirmedReady && !canStartFromVisibility(visibility);
-  const canCount = current.sessionPhase === "exercise_active" && current.userConfirmedReady && canStartFromVisibility(visibility) && !current.safety.stopActive;
+  const canAdvanceActiveStep = current.sessionPhase === "exercise_active" && current.userConfirmedReady && canStartFromVisibility(visibility) && !current.safety.stopActive;
+  const canCount = canAdvanceActiveStep && !timerOnly;
   const analysis: PoseAnalysisResult = canCount
     ? rawAnalysis
     : {
@@ -341,7 +343,7 @@ export function ingestCameraPoseFrame(current: LiveCoachState, frame: PoseFrame)
     };
   const truthEvents: CoachEvent[] = canCount ? [...analysis.events] : [];
 
-  let secondsLeft = canCount ? Math.max(0, current.secondsLeft - 3) : current.secondsLeft;
+  let secondsLeft = canCount || (timerOnly && canAdvanceActiveStep) ? Math.max(0, current.secondsLeft - 3) : current.secondsLeft;
   let userConfirmedReady = current.userConfirmedReady;
   let analyzer = analysis.state;
 
@@ -398,7 +400,7 @@ export function ingestCameraPoseFrame(current: LiveCoachState, frame: PoseFrame)
   }
 
   const targetReached = canCount && current.activeExercise.targetReps > 0 && analyzer.cleanRepCount >= current.activeExercise.targetReps;
-  const timerEnded = canCount && secondsLeft <= 0;
+  const timerEnded = canAdvanceActiveStep && secondsLeft <= 0;
   if (targetReached || timerEnded) {
     return completeCurrentSet(baseNext, truthEvents, frame.timestampMs, targetReached ? "target_reps_met" : "timer_complete");
   }
@@ -618,6 +620,30 @@ function visibilityFromFrame(frame: PoseFrame, analysis: PoseAnalysisResult, pre
     trackingActive: confidence >= 0.55,
     confidence,
     missingParts
+  };
+}
+
+function observeTimerOnlyFrame(previous: ExerciseAnalyzerState, frame: PoseFrame): PoseAnalysisResult {
+  const names = VISIBILITY_POINTS.flatMap(([, landmarkNames]) => landmarkNames);
+  const scores = names.map((name) => {
+    const point = frame.landmarks[name];
+    return point?.visibility ?? point?.score ?? 0;
+  });
+  const confidence = scores.length ? scores.reduce((sum, score) => sum + score, 0) / scores.length : 0;
+  return {
+    state: {
+      ...previous,
+      phase: "hold",
+      currentFaults: [],
+      lastTimestampMs: frame.timestampMs
+    },
+    metrics: {
+      primaryAngle: 0,
+      bodyLineAngle: 0,
+      confidence
+    },
+    events: [],
+    cue: "Timed coaching step active."
   };
 }
 
@@ -888,8 +914,18 @@ function stepToExercisePlan(step: LiveWorkoutStep): LiveCoachExercisePlan {
     exerciseIndex: step.exerciseIndex,
     totalExercises: step.totalExercises,
     id: step.id,
+    stableExerciseId: step.stableExerciseId,
     name: step.name,
     section: step.section,
+    analyzerSupport: step.analyzerSupport,
+    originalName: step.originalName,
+    substitutionReason: step.substitutionReason,
+    planVersion: step.planVersion,
+    dayId: step.dayId,
+    weekNumber: step.weekNumber,
+    dayNumber: step.dayNumber,
+    workoutTitle: step.workoutTitle,
+    workoutFocus: step.workoutFocus,
     targetReps: step.targetReps,
     durationSec: step.durationSec,
     restSec: step.restSec,
@@ -907,8 +943,18 @@ function exercisePayload(exercise: LiveCoachExercisePlan): CoachEvent["payload"]
     exerciseIndex: exercise.exerciseIndex,
     totalExercises: exercise.totalExercises,
     exerciseId: exercise.id,
+    stableExerciseId: exercise.stableExerciseId,
     exerciseName: exercise.name,
     section: exercise.section,
+    analyzerSupport: exercise.analyzerSupport,
+    originalName: exercise.originalName ?? "",
+    substitutionReason: exercise.substitutionReason ?? "",
+    planVersion: exercise.planVersion ?? "",
+    dayId: exercise.dayId ?? "",
+    weekNumber: exercise.weekNumber ?? 0,
+    dayNumber: exercise.dayNumber ?? 0,
+    workoutTitle: exercise.workoutTitle ?? "",
+    workoutFocus: exercise.workoutFocus ?? "",
     targetReps: exercise.targetReps,
     durationSec: exercise.durationSec,
     restSec: exercise.restSec,
@@ -923,8 +969,18 @@ function stepPayload(step: LiveWorkoutStep): CoachEvent["payload"] {
     exerciseIndex: step.exerciseIndex,
     totalExercises: step.totalExercises,
     exerciseId: step.id,
+    stableExerciseId: step.stableExerciseId,
     exerciseName: step.name,
     section: step.section,
+    analyzerSupport: step.analyzerSupport,
+    originalName: step.originalName ?? "",
+    substitutionReason: step.substitutionReason ?? "",
+    planVersion: step.planVersion ?? "",
+    dayId: step.dayId ?? "",
+    weekNumber: step.weekNumber ?? 0,
+    dayNumber: step.dayNumber ?? 0,
+    workoutTitle: step.workoutTitle ?? "",
+    workoutFocus: step.workoutFocus ?? "",
     targetReps: step.targetReps,
     durationSec: step.durationSec,
     restSec: step.restSec,

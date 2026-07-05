@@ -58,7 +58,8 @@ export async function saveWorkoutPlan(userId: string, payload: WorkoutPlanPayloa
       user_id: userId,
       plan: payload.plan,
       status: payload.status ?? "active",
-      source: payload.source ?? "mobile_deterministic_mvp"
+      source: payload.source ?? "mobile_deterministic_mvp",
+      plan_version: payload.planVersion ?? String(payload.plan.planVersion ?? "0.5")
     })
     .select()
     .single();
@@ -200,6 +201,9 @@ export async function saveWorkoutCompletion(userId: string, payload: WorkoutComp
       completed_on: payload.completedOn,
       week_number: payload.weekNumber ?? null,
       day_number: payload.dayNumber ?? null,
+      day_id: payload.dayId ?? null,
+      session_id: payload.sessionId ?? null,
+      plan_version: payload.planVersion ?? null,
       status: payload.status ?? "completed",
       summary: payload.summary ?? {}
     })

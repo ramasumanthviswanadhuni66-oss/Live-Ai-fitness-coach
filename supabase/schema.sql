@@ -21,6 +21,7 @@ create table if not exists public.workout_plans (
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
   status text not null default 'active',
+  plan_version text not null default '0.5',
   plan jsonb not null,
   source text not null default 'supabase_edge_function'
 );
@@ -49,6 +50,9 @@ create table if not exists public.workout_completions (
   completed_on date not null,
   week_number integer,
   day_number integer,
+  day_id text,
+  session_id text,
+  plan_version text,
   status text not null default 'completed',
   summary jsonb not null default '{}'::jsonb,
   created_at timestamptz not null default now()
@@ -86,6 +90,11 @@ create table if not exists public.analytics_events (
   payload jsonb not null default '{}'::jsonb,
   created_at timestamptz not null default now()
 );
+
+alter table public.workout_plans add column if not exists plan_version text not null default '0.5';
+alter table public.workout_completions add column if not exists day_id text;
+alter table public.workout_completions add column if not exists session_id text;
+alter table public.workout_completions add column if not exists plan_version text;
 
 create table if not exists public.daily_workout_sessions (
   id text primary key,

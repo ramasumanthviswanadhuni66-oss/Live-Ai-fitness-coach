@@ -24,6 +24,7 @@ import {
   selectCoachVoiceCue
 } from "./src/coach/coachVoiceOrchestrator";
 import {
+  advanceLiveCoachTime,
   confirmLiveCoachReady,
   createInitialLiveCoachState,
   ingestCameraPoseFrame,
@@ -33,7 +34,7 @@ import {
 } from "./src/coach/liveCoachRuntime";
 import { insightCards } from "./src/coach/sessionReporter";
 import { canUseRealtimeAudioTransport, prepareRealtimeCoachSession, speakRealtimeCoachCue } from "./src/coach/realtimeVoiceBridge";
-import type { CoachVoiceStyle, LiveCoachState, PoseFrame, SessionReport, SpokenCoachCue } from "./src/coach/types";
+import type { CoachVoiceStyle, LiveCoachState, PoseFrame, SessionReport, SpokenCoachCue, WeeklyWorkoutDay, WeeklyWorkoutPlan } from "./src/coach/types";
 import { AppleVisionPoseProvider, isAppleVisionPoseProviderAvailable } from "./src/pose";
 import { getActiveSession, onAuthSessionChange, signInWithEmail, signOut, signUpWithEmail } from "./src/supabase/auth";
 import { supabaseConfigured } from "./src/supabase/client";
@@ -44,11 +45,21 @@ import {
   saveDailyActivity,
   saveLiveCoachEvent,
   saveLiveCoachSession,
+  saveWorkoutCompletion,
   saveSpokenCoachCue,
   trackAnalyticsEvent,
   upsertUserProfile
 } from "./src/supabase/repositories";
-import { createDeterministicWorkoutPlan, loadOrGenerateWorkoutPlan } from "./src/workouts/planService";
+import {
+  buildWorkoutCompletionPayload,
+  createDeterministicWorkoutPlan,
+  createLiveWorkoutPlanFromWeeklyDay,
+  loadOrGenerateWorkoutPlan,
+  markWorkoutDayCompleted,
+  markWorkoutDayInProgress,
+  normalizeWeeklyWorkoutPlan,
+  selectTodayWorkout
+} from "./src/workouts/planService";
 
 type Mode = "welcome" | "onboarding" | "planReady" | "app";
 type Tab = "home" | "daily" | "account" | "plan" | "library" | "live" | "progress";
@@ -866,8 +877,22 @@ export default function App() {
   const [authLoading, setAuthLoading] = useState(supabaseConfigured);
   const [authError, setAuthError] = useState("");
   const [syncStatus, setSyncStatus] = useState("");
+  const completedLiveSessionIds = useRef(new Set<string>());
 
   const score = useMemo(() => readiness(metrics, profile), [metrics, profile]);
+  const fallbackWorkoutPlan = useMemo(
+    () => createDeterministicWorkoutPlan(profile as unknown as Record<string, unknown>, metrics as unknown as Record<string, unknown>, score),
+    [metrics, profile, score]
+  );
+  const normalizedWorkoutPlan = useMemo(
+    () => normalizeWeeklyWorkoutPlan(workoutPlan ?? fallbackWorkoutPlan),
+    [fallbackWorkoutPlan, workoutPlan]
+  );
+  const todayWorkoutSelection = useMemo(
+    () => selectTodayWorkout(normalizedWorkoutPlan, new Date()),
+    [normalizedWorkoutPlan]
+  );
+  const todayWorkout = todayWorkoutSelection.day;
 
   useEffect(() => {
     if (!supabaseConfigured) {
@@ -917,7 +942,7 @@ export default function App() {
           setMode("app");
         }
         if (remotePlan?.plan) {
-          setWorkoutPlan(remotePlan.plan as Record<string, unknown>);
+          setWorkoutPlan(normalizeWeeklyWorkoutPlan(remotePlan.plan) as unknown as Record<string, unknown>);
           setWorkoutPlanId(remotePlan.id);
           setWorkoutPlanSource(remotePlan.source ?? "supabase_saved");
         }
@@ -1004,12 +1029,7 @@ export default function App() {
     }
 
     setMode("planReady");
-    const fallbackPlan = createDeterministicWorkoutPlan(
-      profile as unknown as Record<string, unknown>,
-      metrics as unknown as Record<string, unknown>,
-      score
-    );
-    setWorkoutPlan(fallbackPlan);
+    setWorkoutPlan(fallbackWorkoutPlan);
     setWorkoutPlanSource("mobile_deterministic_fallback");
     const userId = authSession?.user.id;
     if (!supabaseConfigured || !userId) return;
@@ -1043,7 +1063,7 @@ export default function App() {
     } catch (error) {
       setSyncStatus(error instanceof Error ? error.message : "Could not save onboarding.");
     }
-  }, [authSession?.user.id, metrics, profile, score, step]);
+  }, [authSession?.user.id, fallbackWorkoutPlan, metrics, profile, score, step]);
 
   const persistActivity = useCallback(async (activity: DailyActivity) => {
     setActivities((items) => [activity, ...items]);
@@ -1059,8 +1079,14 @@ export default function App() {
 
   const openLiveCoach = useCallback(() => {
     const userId = authSession?.user.id;
+    const livePlan = todayWorkout
+      ? createLiveWorkoutPlanFromWeeklyDay(todayWorkout, normalizedWorkoutPlan)
+      : createLiveWorkoutPlanFromWeeklyDay(normalizedWorkoutPlan.weeks[0].days[0], normalizedWorkoutPlan);
+    if (livePlan.dayId) {
+      setWorkoutPlan(markWorkoutDayInProgress(normalizedWorkoutPlan, livePlan.dayId) as unknown as Record<string, unknown>);
+    }
     setLiveCoach((current) => {
-      const next = openLiveCoachSession(current);
+      const next = openLiveCoachSession(current, livePlan);
       if (supabaseConfigured && userId) {
         void saveLiveCoachSession(userId, {
           sessionId: next.report.sessionId,
@@ -1069,7 +1095,11 @@ export default function App() {
           workoutPlanId,
           summary: {
             phase: next.sessionPhase,
-            source: "mobile_iOS_live_coach"
+            source: "mobile_iOS_live_coach",
+            planVersion: normalizedWorkoutPlan.planVersion,
+            dayId: livePlan.dayId,
+            title: livePlan.title,
+            focus: livePlan.focus
           },
           report: next.report
         }).catch(() => undefined);
@@ -1092,7 +1122,7 @@ export default function App() {
       }).catch(() => undefined);
     }
     setTab("live");
-  }, [authSession?.user.id, profile.motivation, workoutPlanId]);
+  }, [authSession?.user.id, normalizedWorkoutPlan, profile.motivation, todayWorkout, workoutPlanId]);
 
   const setLiveCameraPermission = useCallback((granted: boolean) => {
     setLiveCoach((current) => updateLiveCoachCameraPermission(current, granted));
@@ -1110,7 +1140,11 @@ export default function App() {
           workoutPlanId,
           summary: {
             phase: next.sessionPhase,
-            exercise: next.activeExercise.name
+            exercise: next.activeExercise.name,
+            planVersion: next.workoutPlan.planVersion,
+            dayId: next.workoutPlan.dayId,
+            title: next.workoutPlan.title,
+            focus: next.workoutPlan.focus
           },
           report: next.report
         }).catch(() => undefined);
@@ -1149,6 +1183,83 @@ export default function App() {
   const ingestLivePoseFrame = useCallback((frame: PoseFrame) => {
     setLiveCoach((current) => ingestCameraPoseFrame(current, frame));
   }, []);
+
+  useEffect(() => {
+    if (tab !== "live") return undefined;
+    if (liveCoach.sessionPhase !== "rest_period" && liveCoach.sessionPhase !== "exercise_active") return undefined;
+    const timer = setInterval(() => {
+      setLiveCoach((current) => advanceLiveCoachTime(current, 1));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [liveCoach.sessionPhase, tab]);
+
+  useEffect(() => {
+    if (!liveCoach.report.completed || liveCoach.sessionPhase !== "completed") return;
+    if (completedLiveSessionIds.current.has(liveCoach.report.sessionId)) return;
+    completedLiveSessionIds.current.add(liveCoach.report.sessionId);
+
+    const dayId = liveCoach.workoutPlan.dayId;
+    if (!dayId) return;
+    const completedAt = new Date().toISOString();
+    const selectedDay = normalizedWorkoutPlan.weeks.flatMap((week) => week.days).find((day) => day.dayId === dayId);
+    if (!selectedDay) return;
+    const completedPlan = markWorkoutDayCompleted(normalizedWorkoutPlan, dayId, {
+      completedAt,
+      sessionId: liveCoach.report.sessionId
+    });
+    setWorkoutPlan(completedPlan as unknown as Record<string, unknown>);
+    setActivities((items) => {
+      const date = completedAt.slice(0, 10);
+      if (items.some((item) => item.id === liveCoach.report.sessionId)) return items;
+      const duration = Math.max(5, Math.round(liveCoach.workoutPlan.steps.reduce((sum, step) => sum + step.durationSec, 0) / 60));
+      return [{
+        id: liveCoach.report.sessionId,
+        date,
+        name: selectedDay.title,
+        category: "Live Coach",
+        duration,
+        calories: estimatedCalories(selectedDay.title, duration),
+        muscleGroups: selectedDay.exercises.map((exercise) => exercise.section).slice(0, 4),
+        startTime: "Live",
+        endTime: "Complete",
+        effort: liveCoach.report.readinessAdjustment >= 0 ? "Controlled" : "Regressed",
+        sessionType: "Live Coach",
+        summary: `Completed ${selectedDay.title} with ${liveCoach.completedSets} tracked sets.`
+      }, ...items];
+    });
+
+    const userId = authSession?.user.id;
+    if (supabaseConfigured && userId) {
+      const payload = buildWorkoutCompletionPayload({
+        plan: completedPlan,
+        day: {
+          ...selectedDay,
+          status: "completed",
+          completedAt,
+          sessionId: liveCoach.report.sessionId
+        },
+        workoutPlanId,
+        sessionId: liveCoach.report.sessionId,
+        completedAt,
+        reportSummary: {
+          completedSets: liveCoach.completedSets,
+          completedExercises: liveCoach.completedExercises,
+          readinessAdjustment: liveCoach.report.readinessAdjustment,
+          nextPlanAction: liveCoach.report.nextPlanAction
+        }
+      });
+      void saveWorkoutCompletion(userId, payload).catch(() => undefined);
+      void saveLiveCoachSession(userId, {
+        sessionId: liveCoach.report.sessionId,
+        status: "completed",
+        startedAt: liveCoach.report.startedAt,
+        completedAt,
+        workoutPlanId,
+        summary: payload.summary,
+        report: liveCoach.report
+      }).catch(() => undefined);
+    }
+  }, [authSession?.user.id, liveCoach, normalizedWorkoutPlan, workoutPlanId]);
 
   const stopLiveCoach = useCallback(() => {
     const userId = authSession?.user.id;
@@ -1209,7 +1320,7 @@ export default function App() {
     }
 
     if (tab === "home") {
-      return <Home score={score} profile={profile} metrics={metrics} activities={activities} onStartLive={openLiveCoach} onOpenPlan={() => setTab("plan")} />;
+      return <Home score={score} profile={profile} metrics={metrics} activities={activities} todayWorkout={todayWorkout} todaySelectionReason={todayWorkoutSelection.reason} onStartLive={openLiveCoach} onOpenPlan={() => setTab("plan")} />;
     }
     if (tab === "daily") {
       return <Daily activities={activities} onActivitySaved={persistActivity} profile={profile} metrics={metrics} setMetrics={setMetrics} score={score} />;
@@ -1229,7 +1340,7 @@ export default function App() {
         />
       );
     }
-    if (tab === "plan") return <Plan profile={profile} workoutPlan={workoutPlan} workoutPlanSource={workoutPlanSource} />;
+    if (tab === "plan") return <Plan profile={profile} workoutPlan={normalizedWorkoutPlan as unknown as Record<string, unknown>} normalizedPlan={normalizedWorkoutPlan} todayWorkout={todayWorkout} workoutPlanSource={workoutPlanSource} onStartLive={openLiveCoach} />;
     if (tab === "library") {
       return (
         <Library
@@ -1636,6 +1747,8 @@ function Home({
   profile,
   metrics,
   activities,
+  todayWorkout,
+  todaySelectionReason,
   onStartLive,
   onOpenPlan
 }: {
@@ -1643,11 +1756,17 @@ function Home({
   profile: Profile;
   metrics: Metrics;
   activities: DailyActivity[];
+  todayWorkout: WeeklyWorkoutDay | null;
+  todaySelectionReason: string;
   onStartLive: () => void;
   onOpenPlan: () => void;
 }) {
   const [expanded, setExpanded] = useState(false);
   const summary = useMemo(() => buildDashboardSummary(activities, profile, metrics, score), [activities, profile, metrics, score]);
+  const todayTitle = todayWorkout?.title ?? summary.plannedWorkout.name;
+  const todayFocus = todayWorkout?.focus ?? summary.plannedWorkout.copy;
+  const todayStatus = todayWorkout?.status ?? (todaySelectionReason === "all_completed" ? "completed" : "planned");
+  const todayDose = todayWorkout ? `${todayWorkout.exercises.length} moves | ${todayWorkout.exercises.reduce((sum, exercise) => sum + exercise.sets, 0)} sets` : "Plan complete";
 
   return (
     <ScrollView style={[styles.screen, styles.lightScreen]} contentContainerStyle={styles.tabContent}>
@@ -1671,7 +1790,7 @@ function Home({
         <WeekProgressStrip weekDays={summary.weekDays} activeDays={summary.activeWeekDays} todayKey={summary.todayKey} />
         <View style={styles.compactFocusGrid}>
           <WorkoutFocusCard title="Recently completed" value={summary.recent?.name || "No session yet"} copy={summary.recent ? `${formatShortDate(summary.recent.date)} | ${summary.recent.duration} min | ${summary.recent.calories || estimatedCalories(summary.recent.name, summary.recent.duration)} kcal` : "Log the first session to unlock insights."} />
-          <WorkoutFocusCard title="Up next" value={summary.plannedWorkout.name} copy={`${summary.plannedWorkout.time} | ${summary.plannedWorkout.copy}`} />
+          <WorkoutFocusCard title="Up next" value={todayTitle} copy={`${todayStatus.replace(/_/g, " ")} | ${todayDose}`} />
         </View>
         <View style={styles.goalRow}>
           <View style={styles.goalBarShell}>
@@ -1687,11 +1806,18 @@ function Home({
       </View>
       {expanded ? <ExpandedDashboard summary={summary} score={score} /> : null}
       <Text style={styles.sectionTitle}>Today's session</Text>
-      <PhaseRow code="WU" title="Dynamic warm-up" copy="Neck, hips, wrists, and glute activation" time="6m" />
-      <PhaseRow code="EN" title="Endurance circuit" copy="Low-impact intervals with breathing cues" time="13m" />
-      <PhaseRow code="ST" title="Strength block" copy="Push-ups, squats, hollow holds, lunges" time="16m" />
+      <PhaseRow code="TODAY" title={todayTitle} copy={todayFocus} time={todayStatus.replace(/_/g, " ")} />
+      {todayWorkout?.exercises.slice(0, 3).map((exercise) => (
+        <PhaseRow
+          key={exercise.stableExerciseId}
+          code={exercise.analyzerSupport === "timer_only" ? "TIME" : "POSE"}
+          title={exercise.displayName}
+          copy={exercise.analyzerSupport === "timer_only" ? "Timed coaching mode until analyzer support is added." : exercise.coachingFocus[0] || "Deterministic form tracking."}
+          time={exercise.targetReps ? `${exercise.targetReps} reps` : `${exercise.durationSec}s`}
+        />
+      ))}
       <PrimaryButton label="View My 3-Month Workout Plan" onPress={onOpenPlan} />
-      <PrimaryButton label="Start live AI coach" onPress={onStartLive} />
+      <PrimaryButton label={todayStatus === "completed" ? "Repeat today's live workout" : "Start today's live workout"} onPress={onStartLive} />
     </ScrollView>
   );
 }
@@ -2223,11 +2349,17 @@ function Account({ profile, metrics, activities, score, favorites, cached, onOpe
 function Plan({
   profile,
   workoutPlan,
-  workoutPlanSource
+  normalizedPlan,
+  todayWorkout,
+  workoutPlanSource,
+  onStartLive
 }: {
   profile: Profile;
   workoutPlan: Record<string, unknown> | null;
+  normalizedPlan: WeeklyWorkoutPlan;
+  todayWorkout: WeeklyWorkoutDay | null;
   workoutPlanSource: string;
+  onStartLive: () => void;
 }) {
   const blocks = [
     ["Week 1-2", "Foundation", "Learn standards, reduce risk, and build consistency."],
@@ -2235,9 +2367,7 @@ function Plan({
     ["Week 7-10", "Strength", "Move into harder calisthenics progressions."],
     ["Week 11-12", "Peak", "Retest and generate the next cycle."]
   ];
-  const firstWeek = Array.isArray(workoutPlan?.weeks) ? workoutPlan.weeks[0] as Record<string, unknown> | undefined : undefined;
-  const todayPlan = Array.isArray(firstWeek?.days) ? firstWeek.days[0] as Record<string, unknown> | undefined : undefined;
-  const sections = todayPlan?.sections && typeof todayPlan.sections === "object" ? todayPlan.sections as Record<string, unknown[]> : null;
+  const todayPlan = todayWorkout ?? normalizedPlan.weeks[0]?.days[0] ?? null;
   return (
     <ScrollView style={[styles.screen, styles.lightScreen]} contentContainerStyle={styles.tabContent}>
       <TopBar />
@@ -2246,23 +2376,25 @@ function Plan({
       {workoutPlan ? (
         <View style={styles.planCard}>
           <Text style={styles.planRange}>Current plan</Text>
-          <Text style={styles.cardTitle}>{String(todayPlan?.focus ?? workoutPlan.goal ?? "Today's workout")}</Text>
+          <Text style={styles.cardTitle}>{String(todayPlan?.title ?? workoutPlan.goal ?? "Today's workout")}</Text>
           <Text style={styles.cardCopy}>
-            Source: {workoutPlanSource.replace(/_/g, " ")} | {String(workoutPlan.planLengthWeeks ?? 12)} weeks | {String(workoutPlan.daysPerWeek ?? 5)} days/week
+            Source: {workoutPlanSource.replace(/_/g, " ")} | v{normalizedPlan.planVersion} | {String(normalizedPlan.planLengthWeeks ?? 12)} weeks | {String(normalizedPlan.daysPerWeek ?? 5)} days/week
           </Text>
-          {sections ? Object.entries(sections).map(([sectionName, exercisesInSection]) => (
-            <View key={sectionName} style={styles.timelineCard}>
-              <Text style={styles.fieldLabel}>{sectionName.replace(/_/g, " ").toUpperCase()}</Text>
-              {exercisesInSection.slice(0, 3).map((item, index) => {
-                const exerciseItem = item as Record<string, unknown>;
-                return (
-                  <Text key={`${sectionName}-${index}`} style={styles.cardCopy}>
-                    {String(exerciseItem.name ?? "Exercise")} | {String(exerciseItem.durationOrReps ?? "planned")} | rest {String(exerciseItem.restSeconds ?? 0)}s
-                  </Text>
-                );
-              })}
+          <Text style={styles.cardCopy}>
+            {todayPlan ? `${todayPlan.focus} | ${todayPlan.status.replace(/_/g, " ")}` : "All workouts are complete."}
+          </Text>
+          {todayPlan?.exercises.map((exercise) => (
+            <View key={`${todayPlan.dayId}-${exercise.stableExerciseId}`} style={styles.timelineCard}>
+              <Text style={styles.fieldLabel}>{exercise.section.toUpperCase()}</Text>
+              <Text style={styles.cardCopy}>
+                {exercise.displayName} | {exercise.targetReps ? `${exercise.targetReps} reps` : `${exercise.durationSec}s`} | {exercise.sets} sets | rest {exercise.restSec}s
+              </Text>
+              <Text style={styles.cardCopy}>
+                {exercise.analyzerSupport.replace(/_/g, " ")}{exercise.substitutionReason ? ` | ${exercise.substitutionReason}` : ""}
+              </Text>
             </View>
-          )) : null}
+          ))}
+          <PrimaryButton label={todayPlan?.status === "completed" ? "Repeat in Live Coach" : "Start this workout live"} onPress={onStartLive} />
         </View>
       ) : null}
       {blocks.map(([range, title, copy]) => (

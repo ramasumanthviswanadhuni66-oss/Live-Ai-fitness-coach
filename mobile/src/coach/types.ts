@@ -33,6 +33,53 @@ export type PoseFrame = {
 
 export type ExerciseId = "incline-push-up" | "bodyweight-squat" | "plank";
 
+export type ExerciseAnalyzerSupport = "supported" | "timer_only" | "substituted";
+
+export type WorkoutDayStatus = "planned" | "in_progress" | "completed" | "skipped";
+
+export type WeeklyWorkoutExercise = {
+  stableExerciseId: string;
+  exerciseId: ExerciseId;
+  displayName: string;
+  section: string;
+  targetReps: number;
+  durationSec: number;
+  sets: number;
+  restSec: number;
+  coachingFocus: string[];
+  analyzerSupport: ExerciseAnalyzerSupport;
+  originalName?: string;
+  substitutionReason?: string;
+};
+
+export type WeeklyWorkoutDay = {
+  dayId: string;
+  date?: string;
+  dayNumber: number;
+  weekNumber: number;
+  title: string;
+  focus: string;
+  status: WorkoutDayStatus;
+  exercises: WeeklyWorkoutExercise[];
+  completedAt?: string;
+  sessionId?: string;
+};
+
+export type WeeklyWorkoutPlan = {
+  planVersion: string;
+  planLengthWeeks: number;
+  generatedAt: string;
+  source: string;
+  goal: string;
+  level: string;
+  daysPerWeek: number;
+  weeks: Array<{
+    weekNumber: number;
+    days: WeeklyWorkoutDay[];
+  }>;
+  validationWarnings: string[];
+};
+
 export type MovementPhase =
   | "calibrating"
   | "top"
@@ -136,8 +183,18 @@ export type SetSummary = {
   stepIndex: number;
   exerciseIndex: number;
   exerciseId: ExerciseId;
+  stableExerciseId: string;
   exerciseName: string;
   section: string;
+  analyzerSupport: ExerciseAnalyzerSupport;
+  originalName?: string;
+  substitutionReason?: string;
+  planVersion?: string;
+  dayId?: string;
+  weekNumber?: number;
+  dayNumber?: number;
+  workoutTitle?: string;
+  workoutFocus?: string;
   setNumber: number;
   totalSets: number;
   targetReps: number;
@@ -218,8 +275,18 @@ export type LiveWorkoutStep = {
   exerciseIndex: number;
   totalExercises: number;
   id: ExerciseId;
+  stableExerciseId: string;
   name: string;
   section: string;
+  analyzerSupport: ExerciseAnalyzerSupport;
+  originalName?: string;
+  substitutionReason?: string;
+  planVersion?: string;
+  dayId?: string;
+  weekNumber?: number;
+  dayNumber?: number;
+  workoutTitle?: string;
+  workoutFocus?: string;
   targetReps: number;
   durationSec: number;
   restSec: number;
@@ -232,7 +299,14 @@ export type LiveWorkoutPlan = {
   id: string;
   name: string;
   generatedAt: string;
-  source: "today_plan" | "deterministic_fallback" | "test";
+  source: "today_plan" | "weekly_plan" | "deterministic_fallback" | "test";
+  planVersion?: string;
+  dayId?: string;
+  weekNumber?: number;
+  dayNumber?: number;
+  title?: string;
+  focus?: string;
+  validationWarnings?: string[];
   steps: LiveWorkoutStep[];
 };
 
@@ -301,8 +375,18 @@ export type LiveCoachExercisePlan = {
   exerciseIndex: number;
   totalExercises: number;
   id: ExerciseId;
+  stableExerciseId: string;
   name: string;
   section: string;
+  analyzerSupport: ExerciseAnalyzerSupport;
+  originalName?: string;
+  substitutionReason?: string;
+  planVersion?: string;
+  dayId?: string;
+  weekNumber?: number;
+  dayNumber?: number;
+  workoutTitle?: string;
+  workoutFocus?: string;
   targetReps: number;
   durationSec: number;
   restSec: number;

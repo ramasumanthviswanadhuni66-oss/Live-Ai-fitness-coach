@@ -30,7 +30,18 @@ Deno.serve(async (req) => {
         {
           role: "system",
           content:
-            "Generate safe, progressive 12-week calisthenics-focused workout plans for an iOS AI fitness coach. Return JSON only. Include 5-6 weekly training days based on preference, warm-up, stamina/endurance, strength, core, cool down, rest periods, calories, target muscles, coaching cues, common mistakes, regressions, progressions, safety constraints, and progression gates. Keep the plan realistic and usable by deterministic timers and pose analyzers."
+            [
+              "Generate safe, progressive 12-week calisthenics-focused workout plans for an iOS AI fitness coach.",
+              "Return strict schema-valid JSON only: no markdown, no prose, no comments.",
+              "The mobile app will validate and normalize this JSON before runtime.",
+              "Use planVersion 0.5.",
+              "Each exercise must include stableExerciseId, exerciseId, displayName, section, targetReps, durationSec, sets, restSec, coachingFocus, and analyzerSupport.",
+              "Supported analyzer exerciseId values are incline-push-up, bodyweight-squat, and plank.",
+              "Use analyzerSupport supported only for exact supported analyzers.",
+              "Use analyzerSupport substituted when a safe alias maps to a supported analyzer.",
+              "Use analyzerSupport timer_only for unsupported movements, with targetReps 0 and a durationSec timer.",
+              "Never imply unsupported exercises can be rep-counted by the deterministic analyzer."
+            ].join(" ")
         },
         {
           role: "user",
@@ -45,12 +56,63 @@ Deno.serve(async (req) => {
               type: "object",
               additionalProperties: true,
               properties: {
+                planVersion: { type: "string" },
                 planLengthWeeks: { type: "number" },
+                generatedAt: { type: "string" },
+                source: { type: "string" },
                 goal: { type: "string" },
                 level: { type: "string" },
                 daysPerWeek: { type: "number" },
                 progression: { type: "array", items: { type: "object", additionalProperties: true } },
-                weeks: { type: "array", items: { type: "object", additionalProperties: true } },
+                weeks: {
+                  type: "array",
+                  items: {
+                    type: "object",
+                    additionalProperties: true,
+                    properties: {
+                      weekNumber: { type: "number" },
+                      days: {
+                        type: "array",
+                        items: {
+                          type: "object",
+                          additionalProperties: true,
+                          properties: {
+                            dayId: { type: "string" },
+                            dayNumber: { type: "number" },
+                            date: { type: "string" },
+                            title: { type: "string" },
+                            focus: { type: "string" },
+                            status: { type: "string", enum: ["planned", "in_progress", "completed", "skipped"] },
+                            exercises: {
+                              type: "array",
+                              items: {
+                                type: "object",
+                                additionalProperties: true,
+                                properties: {
+                                  stableExerciseId: { type: "string" },
+                                  exerciseId: { type: "string" },
+                                  displayName: { type: "string" },
+                                  section: { type: "string" },
+                                  targetReps: { type: "number" },
+                                  durationSec: { type: "number" },
+                                  sets: { type: "number" },
+                                  restSec: { type: "number" },
+                                  coachingFocus: { type: "array", items: { type: "string" } },
+                                  analyzerSupport: { type: "string", enum: ["supported", "timer_only", "substituted"] },
+                                  originalName: { type: "string" },
+                                  substitutionReason: { type: "string" }
+                                },
+                                required: ["stableExerciseId", "exerciseId", "displayName", "section", "targetReps", "durationSec", "sets", "restSec", "coachingFocus", "analyzerSupport"]
+                              }
+                            }
+                          },
+                          required: ["dayId", "dayNumber", "title", "focus", "status", "exercises"]
+                        }
+                      }
+                    },
+                    required: ["weekNumber", "days"]
+                  }
+                },
                 today: {
                   type: "object",
                   additionalProperties: true,
@@ -67,7 +129,7 @@ Deno.serve(async (req) => {
                 safety: { type: "array", items: { type: "string" } },
                 progressionGate: { type: "string" }
               },
-            required: ["planLengthWeeks", "daysPerWeek", "weeks", "today", "safety", "progressionGate"]
+            required: ["planVersion", "planLengthWeeks", "daysPerWeek", "weeks", "safety", "progressionGate"]
             }
           }
         }
