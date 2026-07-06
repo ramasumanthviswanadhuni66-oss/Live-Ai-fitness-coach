@@ -35,7 +35,83 @@ export type ExerciseId = "incline-push-up" | "bodyweight-squat" | "plank";
 
 export type ExerciseAnalyzerSupport = "supported" | "timer_only" | "substituted";
 
-export type WorkoutDayStatus = "planned" | "in_progress" | "completed" | "skipped";
+export type WorkoutDayStatus = "planned" | "in_progress" | "completed" | "skipped" | "revised";
+
+export type AdaptationRuleId =
+  | "safety_stop"
+  | "high_quality_progression"
+  | "repeat_quality"
+  | "poor_form_regress"
+  | "fatigue_extend_rest"
+  | "missed_reps_reduce"
+  | "visibility_reposition"
+  | "timer_only_progress"
+  | "timer_only_repeat"
+  | "insufficient_data_repeat";
+
+export type AdaptationSeverity = "none" | "small_progression" | "repeat" | "regress" | "safety_stop";
+
+export type AdaptationChangedItem = {
+  itemId: string;
+  dayId: string;
+  exerciseStableId?: string;
+  exerciseName?: string;
+  field: "targetReps" | "durationSec" | "restSec" | "exercise" | "dayStatus" | "noChange";
+  before: string | number | boolean | null;
+  after: string | number | boolean | null;
+  reason: string;
+};
+
+export type AdaptationSessionSummary = {
+  sessionId: string;
+  dayId?: string;
+  planVersion?: string;
+  cleanReps: number;
+  partialReps: number;
+  missedReps: number;
+  attemptedReps: number;
+  averageFormScore: number;
+  completedSets: number;
+  targetSets: number;
+  allTargetsMet: boolean;
+  restExtensions: number;
+  fatigueDetected: boolean;
+  safetyStop: boolean;
+  safetyReason?: string;
+  faultCounts: Record<FormFaultCode, number>;
+};
+
+export type PlanRevisionSummary = {
+  previousPlanVersion: string;
+  nextPlanVersion: string;
+  revisionNumber: number;
+  createdAt: string;
+  sessionId: string;
+  dayId: string;
+  targetDayId?: string;
+  changedItems: AdaptationChangedItem[];
+  explanation: string;
+};
+
+export type AdaptationDecision = {
+  decisionId: string;
+  sessionId: string;
+  planVersion: string;
+  nextPlanVersion: string;
+  dayId: string;
+  targetDayId?: string;
+  createdAt: string;
+  ruleId: AdaptationRuleId;
+  severity: AdaptationSeverity;
+  reasonCodes: string[];
+  explanation: string;
+  changedItems: AdaptationChangedItem[];
+  safetyNotes: string[];
+  sessionSummary: AdaptationSessionSummary;
+  revision: PlanRevisionSummary;
+  persisted?: boolean;
+  deterministic: true;
+};
 
 export type WeeklyWorkoutExercise = {
   stableExerciseId: string;
@@ -50,6 +126,8 @@ export type WeeklyWorkoutExercise = {
   analyzerSupport: ExerciseAnalyzerSupport;
   originalName?: string;
   substitutionReason?: string;
+  adaptationNote?: string;
+  revisedFrom?: Partial<Pick<WeeklyWorkoutExercise, "targetReps" | "durationSec" | "restSec" | "stableExerciseId" | "displayName">>;
 };
 
 export type WeeklyWorkoutDay = {
@@ -63,6 +141,8 @@ export type WeeklyWorkoutDay = {
   exercises: WeeklyWorkoutExercise[];
   completedAt?: string;
   sessionId?: string;
+  revisionNote?: string;
+  adaptationDecisionId?: string;
 };
 
 export type WeeklyWorkoutPlan = {
@@ -73,6 +153,8 @@ export type WeeklyWorkoutPlan = {
   goal: string;
   level: string;
   daysPerWeek: number;
+  revisionNumber?: number;
+  revisionHistory?: PlanRevisionSummary[];
   weeks: Array<{
     weekNumber: number;
     days: WeeklyWorkoutDay[];

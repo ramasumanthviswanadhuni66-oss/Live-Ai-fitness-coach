@@ -21,7 +21,7 @@ create table if not exists public.workout_plans (
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
   status text not null default 'active',
-  plan_version text not null default '0.5',
+  plan_version text not null default '0.6',
   plan jsonb not null,
   source text not null default 'supabase_edge_function'
 );
@@ -58,6 +58,67 @@ create table if not exists public.workout_completions (
   created_at timestamptz not null default now()
 );
 
+create table if not exists public.workout_adaptations (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  workout_plan_id uuid references public.workout_plans(id) on delete set null,
+  session_id text not null,
+  day_id text,
+  target_day_id text,
+  decision_id text not null,
+  rule_id text not null,
+  severity text not null,
+  previous_plan_version text not null,
+  next_plan_version text not null,
+  reason_codes text[] not null default '{}',
+  changed_items jsonb not null default '[]'::jsonb,
+  safety_notes text[] not null default '{}',
+  summary jsonb not null default '{}'::jsonb,
+  explanation text not null default '',
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.workout_plan_revisions (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  workout_plan_id uuid references public.workout_plans(id) on delete set null,
+  previous_plan_version text not null,
+  next_plan_version text not null,
+  revision_number integer not null,
+  session_id text not null,
+  day_id text,
+  target_day_id text,
+  changed_items jsonb not null default '[]'::jsonb,
+  revised_plan jsonb not null,
+  explanation text not null default '',
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.pose_provider_diagnostics (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  workout_plan_id uuid references public.workout_plans(id) on delete set null,
+  session_id text not null,
+  provider_name text not null,
+  provider_version text not null,
+  platform text not null,
+  status text not null,
+  permission_state text not null default 'unknown',
+  camera_active boolean not null default false,
+  frame_count integer not null default 0,
+  average_fps numeric not null default 0,
+  average_latency_ms numeric not null default 0,
+  max_latency_ms numeric not null default 0,
+  dropped_frames integer not null default 0,
+  low_confidence_frames integer not null default 0,
+  stale_frames integer not null default 0,
+  missing_joint_counts jsonb not null default '{}'::jsonb,
+  last_failure_reason text,
+  diagnostics jsonb not null default '{}'::jsonb,
+  context jsonb not null default '{}'::jsonb,
+  created_at timestamptz not null default now()
+);
+
 create table if not exists public.live_coach_sessions (
   id text primary key,
   user_id uuid not null references auth.users(id) on delete cascade,
@@ -91,7 +152,8 @@ create table if not exists public.analytics_events (
   created_at timestamptz not null default now()
 );
 
-alter table public.workout_plans add column if not exists plan_version text not null default '0.5';
+alter table public.workout_plans add column if not exists plan_version text not null default '0.6';
+alter table public.workout_plans alter column plan_version set default '0.6';
 alter table public.workout_completions add column if not exists day_id text;
 alter table public.workout_completions add column if not exists session_id text;
 alter table public.workout_completions add column if not exists plan_version text;
@@ -142,6 +204,12 @@ create index if not exists user_profiles_user_idx on public.user_profiles(user_i
 create index if not exists workout_plans_user_status_idx on public.workout_plans(user_id, status, created_at desc);
 create index if not exists daily_activities_user_date_idx on public.daily_activities(user_id, activity_date desc);
 create index if not exists workout_completions_user_date_idx on public.workout_completions(user_id, completed_on desc);
+create index if not exists workout_adaptations_user_created_idx on public.workout_adaptations(user_id, created_at desc);
+create index if not exists workout_adaptations_session_idx on public.workout_adaptations(session_id);
+create index if not exists workout_plan_revisions_user_created_idx on public.workout_plan_revisions(user_id, created_at desc);
+create index if not exists workout_plan_revisions_plan_idx on public.workout_plan_revisions(workout_plan_id, revision_number);
+create index if not exists pose_provider_diagnostics_user_created_idx on public.pose_provider_diagnostics(user_id, created_at desc);
+create index if not exists pose_provider_diagnostics_session_idx on public.pose_provider_diagnostics(session_id);
 create index if not exists live_coach_sessions_user_started_idx on public.live_coach_sessions(user_id, started_at desc);
 create index if not exists live_coach_events_session_idx on public.live_coach_events(session_id, occurred_at_ms);
 create index if not exists analytics_events_user_created_idx on public.analytics_events(user_id, created_at desc);
@@ -153,6 +221,9 @@ alter table public.user_profiles enable row level security;
 alter table public.workout_plans enable row level security;
 alter table public.daily_activities enable row level security;
 alter table public.workout_completions enable row level security;
+alter table public.workout_adaptations enable row level security;
+alter table public.workout_plan_revisions enable row level security;
+alter table public.pose_provider_diagnostics enable row level security;
 alter table public.live_coach_sessions enable row level security;
 alter table public.live_coach_events enable row level security;
 alter table public.analytics_events enable row level security;
@@ -180,6 +251,27 @@ drop policy if exists "Users manage own workout completions" on public.workout_c
 create policy "Users manage own workout completions" on public.workout_completions
   for all using (auth.uid() = user_id)
   with check (auth.uid() = user_id);
+
+drop policy if exists "Users manage own workout adaptations" on public.workout_adaptations;
+create policy "Users manage own workout adaptations" on public.workout_adaptations
+  for all
+  to authenticated
+  using ((select auth.uid()) = user_id)
+  with check ((select auth.uid()) = user_id);
+
+drop policy if exists "Users manage own workout plan revisions" on public.workout_plan_revisions;
+create policy "Users manage own workout plan revisions" on public.workout_plan_revisions
+  for all
+  to authenticated
+  using ((select auth.uid()) = user_id)
+  with check ((select auth.uid()) = user_id);
+
+drop policy if exists "Users manage own pose provider diagnostics" on public.pose_provider_diagnostics;
+create policy "Users manage own pose provider diagnostics" on public.pose_provider_diagnostics
+  for all
+  to authenticated
+  using ((select auth.uid()) = user_id)
+  with check ((select auth.uid()) = user_id);
 
 drop policy if exists "Users manage own live coach sessions" on public.live_coach_sessions;
 create policy "Users manage own live coach sessions" on public.live_coach_sessions

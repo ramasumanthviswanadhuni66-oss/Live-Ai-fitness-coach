@@ -13,9 +13,13 @@ instead of faking pose landmarks.
 - Apple Vision body pose request on-device
 - Emits normalized body landmark frames to JavaScript as `AppleVisionPoseFrame`
 - Emits camera/tracking status as `AppleVisionPoseStatus`
+- Emits diagnostics for FPS, latency, dropped frames, missing joints, confidence, permission state, and thermal state
+- Sends empty camera pose frames when tracking is unreliable so the deterministic engine pauses instead of counting stale movement
 
 ## Integration note
 
 This source needs to be linked during the iOS native setup phase after `npx expo prebuild --platform ios`
 or through a local Expo module/config plugin. The current Windows workspace cannot compile or run the
 iOS native target, so physical-device verification still has to happen on EAS/Xcode.
+
+Use `PHYSICAL_DEVICE_TEST_PLAN.md` before claiming Version 0.7 native tracking is verified.

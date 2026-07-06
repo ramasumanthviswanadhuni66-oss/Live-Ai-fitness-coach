@@ -44,7 +44,7 @@ describe("workout plan service", () => {
 
   test("normalizes schema-valid weekly plan JSON", () => {
     const plan = normalizeWeeklyWorkoutPlan({
-      planVersion: "0.5",
+      planVersion: "0.6",
       planLengthWeeks: 12,
       generatedAt: "2026-07-05T00:00:00Z",
       source: "test",
@@ -76,13 +76,13 @@ describe("workout plan service", () => {
       }]
     });
 
-    expect(plan.planVersion).toBe("0.5");
+    expect(plan.planVersion).toBe("0.6");
     expect(plan.weeks[0].days[0].exercises[0].exerciseId).toBe("incline-push-up");
     expect(plan.validationWarnings).toHaveLength(0);
   });
 
   test("invalid generated plans fall back deterministically with validation warnings", () => {
-    const plan = normalizeWeeklyWorkoutPlan({ planVersion: "0.5", weeks: [] });
+    const plan = normalizeWeeklyWorkoutPlan({ planVersion: "0.6", weeks: [] });
 
     expect(plan.source).toBe("deterministic_fallback");
     expect(plan.weeks[0].days[0].exercises.length).toBeGreaterThan(0);
@@ -103,7 +103,7 @@ describe("workout plan service", () => {
 
   test("selects today's workout by date before day number", () => {
     const plan = normalizeWeeklyWorkoutPlan({
-      planVersion: "0.5",
+      planVersion: "0.6",
       planLengthWeeks: 1,
       daysPerWeek: 2,
       weeks: [{
@@ -139,7 +139,7 @@ describe("workout plan service", () => {
 
   test("builds LiveWorkoutPlan from selected weekly day in exact order", () => {
     const plan = normalizeWeeklyWorkoutPlan({
-      planVersion: "0.5",
+      planVersion: "0.6",
       planLengthWeeks: 1,
       daysPerWeek: 1,
       weeks: [{
@@ -193,7 +193,7 @@ describe("workout plan service", () => {
     expect(completedDay.sessionId).toBe("session-1");
     expect(payload.dayId).toBe(day.dayId);
     expect(payload.sessionId).toBe("session-1");
-    expect(payload.planVersion).toBe("0.5");
+    expect(payload.planVersion).toBe("0.6");
     expect(payload.summary?.dayId).toBe(day.dayId);
   });
 });

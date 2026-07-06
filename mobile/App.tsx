@@ -45,7 +45,11 @@ import {
   saveDailyActivity,
   saveLiveCoachEvent,
   saveLiveCoachSession,
+  savePoseProviderDiagnostics,
+  saveWorkoutAdaptation,
   saveWorkoutCompletion,
+  saveWorkoutPlan,
+  saveWorkoutPlanRevision,
   saveSpokenCoachCue,
   trackAnalyticsEvent,
   upsertUserProfile
@@ -60,6 +64,13 @@ import {
   normalizeWeeklyWorkoutPlan,
   selectTodayWorkout
 } from "./src/workouts/planService";
+import { adaptPlanAfterSession, adaptationDecisionToSummary } from "./src/workouts/adaptationService";
+import {
+  createUnavailablePoseSnapshot,
+  poseProviderStatusMessage,
+  poseSnapshotToDiagnosticsPayload,
+  type PoseProviderSnapshot
+} from "./src/pose";
 
 type Mode = "welcome" | "onboarding" | "planReady" | "app";
 type Tab = "home" | "daily" | "account" | "plan" | "library" | "live" | "progress";
@@ -168,6 +179,7 @@ type ActivityField = {
 };
 
 type DashboardSummary = ReturnType<typeof buildDashboardSummary>;
+type AdaptationSummaryView = ReturnType<typeof adaptationDecisionToSummary>;
 
 const COLORS = {
   ink: "#091114",
@@ -877,6 +889,8 @@ export default function App() {
   const [authLoading, setAuthLoading] = useState(supabaseConfigured);
   const [authError, setAuthError] = useState("");
   const [syncStatus, setSyncStatus] = useState("");
+  const [latestAdaptationSummary, setLatestAdaptationSummary] = useState<AdaptationSummaryView | null>(null);
+  const poseProviderSnapshotRef = useRef<PoseProviderSnapshot>(createUnavailablePoseSnapshot());
   const completedLiveSessionIds = useRef(new Set<string>());
 
   const score = useMemo(() => readiness(metrics, profile), [metrics, profile]);
@@ -1184,6 +1198,30 @@ export default function App() {
     setLiveCoach((current) => ingestCameraPoseFrame(current, frame));
   }, []);
 
+  const handlePoseProviderSnapshot = useCallback((snapshot: PoseProviderSnapshot) => {
+    poseProviderSnapshotRef.current = snapshot;
+  }, []);
+
+  const persistPoseDiagnostics = useCallback((
+    userId: string,
+    sessionId: string,
+    context: Record<string, unknown> = {}
+  ) => {
+    const snapshot = poseProviderSnapshotRef.current;
+    void savePoseProviderDiagnostics(userId, {
+      ...poseSnapshotToDiagnosticsPayload(sessionId, snapshot, {
+        workoutPlanId,
+        sessionPhase: liveCoach.sessionPhase,
+        cameraPermissionGranted: liveCoach.visibility.cameraPermissionGranted,
+        cameraActive: liveCoach.visibility.cameraActive,
+        engineTrackingActive: liveCoach.visibility.trackingActive,
+        engineFullBodyVisible: liveCoach.visibility.fullBodyVisible,
+        ...context
+      }),
+      workoutPlanId
+    }).catch(() => undefined);
+  }, [liveCoach.sessionPhase, liveCoach.visibility.cameraActive, liveCoach.visibility.cameraPermissionGranted, liveCoach.visibility.fullBodyVisible, liveCoach.visibility.trackingActive, workoutPlanId]);
+
   useEffect(() => {
     if (tab !== "live") return undefined;
     if (liveCoach.sessionPhase !== "rest_period" && liveCoach.sessionPhase !== "exercise_active") return undefined;
@@ -1207,7 +1245,16 @@ export default function App() {
       completedAt,
       sessionId: liveCoach.report.sessionId
     });
-    setWorkoutPlan(completedPlan as unknown as Record<string, unknown>);
+    const adaptation = adaptPlanAfterSession(completedPlan, liveCoach.report, {
+      completedDayId: dayId,
+      createdAt: completedAt,
+      safetyReason: liveCoach.report.safetyStopReason
+    });
+    const adaptedPlan = adaptation.plan;
+    const adaptationSummary = adaptationDecisionToSummary(adaptation.decision);
+    setLatestAdaptationSummary(adaptationSummary);
+    setWorkoutPlan(adaptedPlan as unknown as Record<string, unknown>);
+    setWorkoutPlanSource("mobile_adaptation_engine");
     setActivities((items) => {
       const date = completedAt.slice(0, 10);
       if (items.some((item) => item.id === liveCoach.report.sessionId)) return items;
@@ -1245,25 +1292,66 @@ export default function App() {
           completedSets: liveCoach.completedSets,
           completedExercises: liveCoach.completedExercises,
           readinessAdjustment: liveCoach.report.readinessAdjustment,
-          nextPlanAction: liveCoach.report.nextPlanAction
+          nextPlanAction: liveCoach.report.nextPlanAction,
+          adaptation: adaptationSummary,
+          adaptationDecision: {
+            decisionId: adaptation.decision.decisionId,
+            ruleId: adaptation.decision.ruleId,
+            severity: adaptation.decision.severity,
+            previousPlanVersion: adaptation.decision.planVersion,
+            nextPlanVersion: adaptation.decision.nextPlanVersion,
+            changedItems: adaptation.decision.changedItems
+          }
         }
       });
       void saveWorkoutCompletion(userId, payload).catch(() => undefined);
+      void saveWorkoutAdaptation(userId, {
+        decision: adaptation.decision,
+        previousPlanVersion: completedPlan.planVersion,
+        nextPlanVersion: adaptedPlan.planVersion,
+        workoutPlanId
+      }).catch(() => undefined);
+      void saveWorkoutPlanRevision(userId, {
+        workoutPlanId,
+        previousPlanVersion: completedPlan.planVersion,
+        nextPlanVersion: adaptedPlan.planVersion,
+        revision: adaptation.decision.revision,
+        plan: adaptedPlan as unknown as Record<string, unknown>
+      }).catch(() => undefined);
+      void saveWorkoutPlan(userId, {
+        plan: adaptedPlan as unknown as Record<string, unknown>,
+        source: "mobile_adaptation_engine",
+        planVersion: adaptedPlan.planVersion
+      }).then((savedPlan) => {
+        if (savedPlan?.id) setWorkoutPlanId(savedPlan.id);
+      }).catch(() => undefined);
       void saveLiveCoachSession(userId, {
         sessionId: liveCoach.report.sessionId,
         status: "completed",
         startedAt: liveCoach.report.startedAt,
         completedAt,
         workoutPlanId,
-        summary: payload.summary,
+        summary: {
+          ...(payload.summary ?? {}),
+          adaptation: adaptationSummary
+        },
         report: liveCoach.report
       }).catch(() => undefined);
+      persistPoseDiagnostics(userId, liveCoach.report.sessionId, {
+        outcome: "completed",
+        completedSets: liveCoach.completedSets,
+        completedExercises: liveCoach.completedExercises
+      });
     }
-  }, [authSession?.user.id, liveCoach, normalizedWorkoutPlan, workoutPlanId]);
+  }, [authSession?.user.id, liveCoach, normalizedWorkoutPlan, persistPoseDiagnostics, workoutPlanId]);
 
   const stopLiveCoach = useCallback(() => {
     const userId = authSession?.user.id;
     if (supabaseConfigured && userId) {
+      persistPoseDiagnostics(userId, liveCoach.report.sessionId, {
+        outcome: liveCoach.sessionPhase === "completed" ? "completed" : "stopped",
+        stoppedPhase: liveCoach.sessionPhase
+      });
       void saveLiveCoachSession(userId, {
         sessionId: liveCoach.report.sessionId,
         status: liveCoach.sessionPhase === "completed" ? "completed" : "paused",
@@ -1280,7 +1368,7 @@ export default function App() {
       }).catch(() => undefined);
     }
     setTab("home");
-  }, [authSession?.user.id, liveCoach, workoutPlanId]);
+  }, [authSession?.user.id, liveCoach, persistPoseDiagnostics, workoutPlanId]);
 
   const content = () => {
     if (supabaseConfigured && authLoading) return <LoadingScreen message="Checking secure Supabase session..." />;
@@ -1320,7 +1408,7 @@ export default function App() {
     }
 
     if (tab === "home") {
-      return <Home score={score} profile={profile} metrics={metrics} activities={activities} todayWorkout={todayWorkout} todaySelectionReason={todayWorkoutSelection.reason} onStartLive={openLiveCoach} onOpenPlan={() => setTab("plan")} />;
+      return <Home score={score} profile={profile} metrics={metrics} activities={activities} todayWorkout={todayWorkout} todaySelectionReason={todayWorkoutSelection.reason} latestAdaptationSummary={latestAdaptationSummary} onStartLive={openLiveCoach} onOpenPlan={() => setTab("plan")} />;
     }
     if (tab === "daily") {
       return <Daily activities={activities} onActivitySaved={persistActivity} profile={profile} metrics={metrics} setMetrics={setMetrics} score={score} />;
@@ -1360,11 +1448,12 @@ export default function App() {
           onConfirmReady={confirmLiveReady}
           onCueSpoken={markCoachCueSpoken}
           onPoseFrame={ingestLivePoseFrame}
+          onPoseProviderSnapshot={handlePoseProviderSnapshot}
           onStop={stopLiveCoach}
         />
       );
     }
-    return <Progress score={liveCoach.analyzer.formScore} report={liveCoach.report} />;
+    return <Progress score={liveCoach.analyzer.formScore} report={liveCoach.report} adaptationSummary={latestAdaptationSummary} />;
   };
 
   return (
@@ -1749,6 +1838,7 @@ function Home({
   activities,
   todayWorkout,
   todaySelectionReason,
+  latestAdaptationSummary,
   onStartLive,
   onOpenPlan
 }: {
@@ -1758,6 +1848,7 @@ function Home({
   activities: DailyActivity[];
   todayWorkout: WeeklyWorkoutDay | null;
   todaySelectionReason: string;
+  latestAdaptationSummary: AdaptationSummaryView | null;
   onStartLive: () => void;
   onOpenPlan: () => void;
 }) {
@@ -1807,6 +1898,17 @@ function Home({
       {expanded ? <ExpandedDashboard summary={summary} score={score} /> : null}
       <Text style={styles.sectionTitle}>Today's session</Text>
       <PhaseRow code="TODAY" title={todayTitle} copy={todayFocus} time={todayStatus.replace(/_/g, " ")} />
+      {latestAdaptationSummary ? (
+        <View style={styles.planCard}>
+          <Text style={styles.planRange}>Latest coach adjustment</Text>
+          <Text style={styles.cardTitle}>{latestAdaptationSummary.title}</Text>
+          <Text style={styles.cardCopy}>{latestAdaptationSummary.explanation}</Text>
+          <Text style={styles.cardCopy}>
+            Form {latestAdaptationSummary.metrics.averageFormScore} | clean {latestAdaptationSummary.metrics.cleanReps} | missed {latestAdaptationSummary.metrics.missedReps} | partial {latestAdaptationSummary.metrics.partialReps}
+          </Text>
+          <Text style={styles.cardCopy}>{latestAdaptationSummary.changeText}</Text>
+        </View>
+      ) : null}
       {todayWorkout?.exercises.slice(0, 3).map((exercise) => (
         <PhaseRow
           key={exercise.stableExerciseId}
@@ -2367,7 +2469,12 @@ function Plan({
     ["Week 7-10", "Strength", "Move into harder calisthenics progressions."],
     ["Week 11-12", "Peak", "Retest and generate the next cycle."]
   ];
-  const todayPlan = todayWorkout ?? normalizedPlan.weeks[0]?.days[0] ?? null;
+  const revisions = normalizedPlan.revisionHistory ?? [];
+  const latestRevision = revisions[revisions.length - 1];
+  const revisedTargetDay = latestRevision?.targetDayId
+    ? normalizedPlan.weeks.flatMap((week) => week.days).find((day) => day.dayId === latestRevision.targetDayId) ?? null
+    : null;
+  const todayPlan = revisedTargetDay ?? todayWorkout ?? normalizedPlan.weeks[0]?.days[0] ?? null;
   return (
     <ScrollView style={[styles.screen, styles.lightScreen]} contentContainerStyle={styles.tabContent}>
       <TopBar />
@@ -2383,6 +2490,11 @@ function Plan({
           <Text style={styles.cardCopy}>
             {todayPlan ? `${todayPlan.focus} | ${todayPlan.status.replace(/_/g, " ")}` : "All workouts are complete."}
           </Text>
+          {normalizedPlan.revisionHistory?.length ? (
+            <Text style={styles.cardCopy}>
+              Last revision: {normalizedPlan.revisionHistory[normalizedPlan.revisionHistory.length - 1].explanation}
+            </Text>
+          ) : null}
           {todayPlan?.exercises.map((exercise) => (
             <View key={`${todayPlan.dayId}-${exercise.stableExerciseId}`} style={styles.timelineCard}>
               <Text style={styles.fieldLabel}>{exercise.section.toUpperCase()}</Text>
@@ -2392,6 +2504,7 @@ function Plan({
               <Text style={styles.cardCopy}>
                 {exercise.analyzerSupport.replace(/_/g, " ")}{exercise.substitutionReason ? ` | ${exercise.substitutionReason}` : ""}
               </Text>
+              {exercise.adaptationNote ? <Text style={styles.cardCopy}>{exercise.adaptationNote}</Text> : null}
             </View>
           ))}
           <PrimaryButton label={todayPlan?.status === "completed" ? "Repeat in Live Coach" : "Start this workout live"} onPress={onStartLive} />
@@ -2449,6 +2562,7 @@ function LiveCoach({
   onConfirmReady,
   onCueSpoken,
   onPoseFrame,
+  onPoseProviderSnapshot,
   onStop
 }: {
   state: LiveCoachState;
@@ -2457,6 +2571,7 @@ function LiveCoach({
   onConfirmReady: () => void;
   onCueSpoken: (cueId: string, spokenCue?: SpokenCoachCue) => void;
   onPoseFrame: (frame: PoseFrame) => void;
+  onPoseProviderSnapshot: (snapshot: PoseProviderSnapshot) => void;
   onStop: () => void;
 }) {
   const cameraPermission = useCameraPermission();
@@ -2467,7 +2582,7 @@ function LiveCoach({
   const lastSpokenCue = useRef("");
   const voiceOrchestrator = useRef(createInitialCoachVoiceOrchestratorState());
   const lastReportedPermission = useRef<boolean | null>(null);
-  const [poseProviderMessage, setPoseProviderMessage] = useState("Apple Vision pose provider will connect in the iOS development build.");
+  const [poseProviderSnapshot, setPoseProviderSnapshot] = useState<PoseProviderSnapshot>(() => createUnavailablePoseSnapshot("Apple Vision pose provider will connect in the iOS development build."));
   const [coachVoiceStyle, setCoachVoiceStyle] = useState<CoachVoiceStyle>("balanced");
   const [voiceEnabled, setVoiceEnabled] = useState(true);
   const [voiceSourceStatus, setVoiceSourceStatus] = useState("Expo Speech fallback");
@@ -2506,6 +2621,8 @@ function LiveCoach({
   const pendingCue = state.coachBrain.pendingCue;
   const trainerLine = state.coachBrain.lastSpokenText || pendingCue?.fallbackText || state.lastCue;
   const voiceStatusLabel = voiceEnabled ? voiceSourceStatus : "Voice muted";
+  const poseProviderMessage = poseProviderStatusMessage(poseProviderSnapshot);
+  const providerDiagnostics = poseProviderSnapshot.diagnostics;
   const readyToStart = hasPermission && visibility.fullBodyVisible && visibility.trackingActive && !state.userConfirmedReady && !isResting && !isCompleted && !isSafetyStopped;
   const primaryDisabled = hasPermission && (!readyToStart || state.userConfirmedReady);
 
@@ -2560,7 +2677,9 @@ function LiveCoach({
   useEffect(() => {
     if (!hasPermission) return undefined;
     if (!isAppleVisionPoseProviderAvailable()) {
-      setPoseProviderMessage("Apple Vision native module is not linked yet. Real pose tracking requires the iOS development build.");
+      const unavailable = createUnavailablePoseSnapshot("Apple Vision native module is not linked yet. Real pose tracking requires the iOS development build.");
+      setPoseProviderSnapshot(unavailable);
+      onPoseProviderSnapshot(unavailable);
       return undefined;
     }
 
@@ -2571,16 +2690,25 @@ function LiveCoach({
         if (active) onPoseFrame(frame);
       },
       onStatusChange: (snapshot) => {
-        setPoseProviderMessage(snapshot.message ?? (snapshot.trackingActive ? "Apple Vision pose tracking active." : "Apple Vision is checking body visibility."));
+        setPoseProviderSnapshot(snapshot);
+        onPoseProviderSnapshot(snapshot);
       },
-      onError: (error) => setPoseProviderMessage(error.message)
+      onError: (error) => {
+        const failure = {
+          ...createUnavailablePoseSnapshot(error.message),
+          status: "error" as const,
+          failureReason: "native_error" as const
+        };
+        setPoseProviderSnapshot(failure);
+        onPoseProviderSnapshot(failure);
+      }
     });
 
     return () => {
       active = false;
       void provider.stop();
     };
-  }, [hasPermission, onPoseFrame]);
+  }, [hasPermission, onPoseFrame, onPoseProviderSnapshot]);
 
   useEffect(() => {
     if (!pendingCue || lastSpokenCue.current === pendingCue.id) return;
@@ -2663,6 +2791,7 @@ function LiveCoach({
 
       <View style={styles.liveModelStrip}>
         <Text style={styles.liveModelPill}>Pose {hasPermission ? `${Math.round(visibility.confidence * 100)}%` : "waiting"}</Text>
+        <Text style={styles.liveModelPill}>{poseProviderSnapshot.providerVersion}</Text>
         <Text style={styles.liveModelPill}>AI {state.coachBrain.aiMode}</Text>
         <Text style={styles.liveModelPill}>{state.sessionPhase.replace(/_/g, " ")}</Text>
       </View>
@@ -2674,6 +2803,11 @@ function LiveCoach({
           <Text style={styles.visibilityText}>
             {fullBodyVisible ? "Great. I can coach range, tempo, and alignment once you confirm readiness." : `${poseProviderMessage} Still need: ${missingParts.join(", ")}.`}
           </Text>
+          {providerDiagnostics ? (
+            <Text style={styles.visibilityText}>
+              FPS {providerDiagnostics.averageFps} | latency {providerDiagnostics.averageLatencyMs}ms | dropped {providerDiagnostics.droppedFrameCount}
+            </Text>
+          ) : null}
         </View>
         <View style={styles.visibilityChecks}>
           {["Head", "Shoulders", "Hips", "Knees", "Feet"].map((part) => (
@@ -2834,7 +2968,7 @@ function VisibilityBadge({ label, ready }: { label: string; ready: boolean }) {
   );
 }
 
-function Progress({ score, report }: { score: number; report: SessionReport }) {
+function Progress({ score, report, adaptationSummary }: { score: number; report: SessionReport; adaptationSummary: AdaptationSummaryView | null }) {
   const insights = insightCards(report);
 
   return (
@@ -2849,7 +2983,8 @@ function Progress({ score, report }: { score: number; report: SessionReport }) {
       </View>
       <InsightCard dark title="Form" copy={insights.formInsight} />
       <InsightCard dark title="Technique" copy={insights.faultInsight} />
-      <InsightCard dark title="Plan update" copy={insights.planInsight} />
+      <InsightCard dark title="Plan update" copy={adaptationSummary ? `${adaptationSummary.explanation} ${adaptationSummary.changeText}` : insights.planInsight} />
+      {adaptationSummary?.safetyNotes.length ? <InsightCard dark title="Safety" copy={adaptationSummary.safetyNotes.join(" ")} /> : null}
     </ScrollView>
   );
 }

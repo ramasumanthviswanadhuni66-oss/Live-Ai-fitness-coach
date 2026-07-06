@@ -1,10 +1,12 @@
 import { generateWorkoutPlanWithSupabase } from "../supabase/edgeFunctions";
 import { fetchActiveWorkoutPlan, saveWorkoutPlan } from "../supabase/repositories";
 import type {
+  AdaptationChangedItem,
   ExerciseAnalyzerSupport,
   ExerciseId,
   LiveWorkoutPlan,
   LiveWorkoutStep,
+  PlanRevisionSummary,
   WeeklyWorkoutDay,
   WeeklyWorkoutExercise,
   WeeklyWorkoutPlan,
@@ -33,7 +35,7 @@ type LoadOrGeneratePlanParams = {
   readinessScore: number;
 };
 
-const WORKOUT_PLAN_VERSION = "0.5";
+const WORKOUT_PLAN_VERSION = "0.6";
 const SUPPORTED_EXERCISE_IDS: ExerciseId[] = ["incline-push-up", "bodyweight-squat", "plank"];
 
 type RawExerciseInput = {
@@ -210,6 +212,8 @@ export function normalizeWeeklyWorkoutPlan(source: unknown): WeeklyWorkoutPlan {
     goal: String(record.goal || record.userGoal || "body transformation"),
     level: String(record.level || record.fitnessLevel || "Beginner"),
     daysPerWeek,
+    revisionNumber: toOptionalNumber(record.revisionNumber),
+    revisionHistory: normalizeRevisionHistory(record.revisionHistory),
     weeks: normalizedWeeks,
     validationWarnings: warnings
   };
@@ -233,7 +237,7 @@ export function selectTodayWorkout(
   const dayNumberMatch = days.find((day) => day.weekNumber === 1 && day.dayNumber === dayNumber);
   if (dayNumberMatch) return { day: dayNumberMatch, reason: "day_number_match" };
 
-  const available = days.find((day) => day.status === "in_progress" || day.status === "planned");
+  const available = days.find((day) => day.status === "in_progress" || day.status === "planned" || day.status === "revised");
   if (available) return { day: available, reason: "first_available" };
 
   if (options.allowCompletedRollover) return { day: days[0], reason: "first_available" };
@@ -267,7 +271,7 @@ export function markWorkoutDayInProgress(plan: WeeklyWorkoutPlan, dayId: string)
     ...plan,
     weeks: plan.weeks.map((week) => ({
       ...week,
-      days: week.days.map((day) => day.dayId === dayId && day.status === "planned"
+      days: week.days.map((day) => day.dayId === dayId && (day.status === "planned" || day.status === "revised")
         ? { ...day, status: "in_progress" }
         : day)
     }))
@@ -498,7 +502,9 @@ function normalizeWorkoutDay(rawDay: unknown, weekNumber: number, fallbackDayNum
     status: normalizeDayStatus(day.status ?? day.completionStatus),
     exercises,
     completedAt: typeof day.completedAt === "string" ? day.completedAt : undefined,
-    sessionId: typeof day.sessionId === "string" ? day.sessionId : undefined
+    sessionId: typeof day.sessionId === "string" ? day.sessionId : undefined,
+    revisionNote: typeof day.revisionNote === "string" ? day.revisionNote : undefined,
+    adaptationDecisionId: typeof day.adaptationDecisionId === "string" ? day.adaptationDecisionId : undefined
   };
 }
 
@@ -507,7 +513,7 @@ function normalizeWorkoutExercise(rawExercise: unknown, index: number, warnings:
   if (!raw) return null;
 
   const parsed = rawExerciseInput(raw, index);
-  const mapping = resolveExerciseMapping(parsed.name, parsed.exerciseId);
+  const mapping = normalizeExerciseMapping(raw, parsed);
   const sets = clampNumber(parsed.sets, 1, 5);
   const restSec = clampNumber(parsed.restSec, 0, 120);
   const durationSec = mapping.analyzerSupport === "timer_only"
@@ -535,7 +541,46 @@ function normalizeWorkoutExercise(rawExercise: unknown, index: number, warnings:
     coachingFocus: parsed.coachingFocus.length ? parsed.coachingFocus.slice(0, 3) : ["controlled movement"],
     analyzerSupport: mapping.analyzerSupport,
     originalName: mapping.originalName,
-    substitutionReason: mapping.substitutionReason
+    substitutionReason: mapping.substitutionReason,
+    adaptationNote: typeof raw.adaptationNote === "string" ? raw.adaptationNote : undefined,
+    revisedFrom: normalizeRevisedFrom(raw.revisedFrom)
+  };
+}
+
+function normalizeExerciseMapping(raw: Record<string, unknown>, parsed: RawExerciseInput): {
+  stableExerciseId: string;
+  exerciseId: ExerciseId;
+  displayName: string;
+  analyzerSupport: ExerciseAnalyzerSupport;
+  originalName?: string;
+  substitutionReason?: string;
+} {
+  const mapping = resolveExerciseMapping(parsed.name, parsed.exerciseId);
+  const analyzerSupport = raw.analyzerSupport === "timer_only" || raw.analyzerSupport === "substituted" || raw.analyzerSupport === "supported"
+    ? raw.analyzerSupport
+    : undefined;
+  const stableExerciseId = typeof raw.stableExerciseId === "string" ? raw.stableExerciseId : undefined;
+
+  if (!analyzerSupport || !stableExerciseId) return mapping;
+  if (analyzerSupport === "timer_only") {
+    return {
+      stableExerciseId,
+      exerciseId: isSupportedExerciseId(String(raw.exerciseId)) ? String(raw.exerciseId) as ExerciseId : "plank",
+      displayName: String(raw.displayName || raw.name || parsed.name),
+      analyzerSupport,
+      originalName: typeof raw.originalName === "string" ? raw.originalName : String(raw.displayName || raw.name || parsed.name),
+      substitutionReason: typeof raw.substitutionReason === "string"
+        ? raw.substitutionReason
+        : "No deterministic analyzer exists yet; using timed coaching mode without rep counting."
+    };
+  }
+
+  return {
+    ...mapping,
+    stableExerciseId,
+    analyzerSupport,
+    originalName: typeof raw.originalName === "string" ? raw.originalName : mapping.originalName,
+    substitutionReason: typeof raw.substitutionReason === "string" ? raw.substitutionReason : mapping.substitutionReason
   };
 }
 
@@ -783,8 +828,41 @@ function exercise(
 }
 
 function normalizeDayStatus(value: unknown): WorkoutDayStatus {
-  if (value === "in_progress" || value === "completed" || value === "skipped") return value;
+  if (value === "in_progress" || value === "completed" || value === "skipped" || value === "revised") return value;
   return "planned";
+}
+
+function normalizeRevisionHistory(value: unknown): PlanRevisionSummary[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const revisions: PlanRevisionSummary[] = [];
+  for (const item of value) {
+    const record = asRecord(item);
+    if (!record) continue;
+    revisions.push({
+      previousPlanVersion: String(record.previousPlanVersion || ""),
+      nextPlanVersion: String(record.nextPlanVersion || ""),
+      revisionNumber: clampNumber(toNumber(record.revisionNumber, 0), 0, 1000),
+      createdAt: String(record.createdAt || new Date().toISOString()),
+      sessionId: String(record.sessionId || ""),
+      dayId: String(record.dayId || ""),
+      targetDayId: typeof record.targetDayId === "string" ? record.targetDayId : undefined,
+      changedItems: Array.isArray(record.changedItems) ? record.changedItems as AdaptationChangedItem[] : [],
+      explanation: String(record.explanation || "")
+    });
+  }
+  return revisions.length ? revisions : undefined;
+}
+
+function normalizeRevisedFrom(value: unknown): WeeklyWorkoutExercise["revisedFrom"] {
+  const record = asRecord(value);
+  if (!record) return undefined;
+  return {
+    targetReps: toOptionalNumber(record.targetReps),
+    durationSec: toOptionalNumber(record.durationSec),
+    restSec: toOptionalNumber(record.restSec),
+    stableExerciseId: typeof record.stableExerciseId === "string" ? record.stableExerciseId : undefined,
+    displayName: typeof record.displayName === "string" ? record.displayName : undefined
+  };
 }
 
 function parseTargetReps(value: string, name: string) {
@@ -824,6 +902,11 @@ function asRecord(value: unknown): Record<string, unknown> | null {
 function toNumber(value: unknown, fallback: number) {
   const parsed = typeof value === "number" ? value : typeof value === "string" ? Number(value.match(/\d+/)?.[0]) : NaN;
   return Number.isFinite(parsed) ? parsed : fallback;
+}
+
+function toOptionalNumber(value: unknown) {
+  const parsed = typeof value === "number" ? value : typeof value === "string" ? Number(value.match(/\d+/)?.[0]) : NaN;
+  return Number.isFinite(parsed) ? Math.round(parsed) : undefined;
 }
 
 function clampNumber(value: number, min: number, max: number) {

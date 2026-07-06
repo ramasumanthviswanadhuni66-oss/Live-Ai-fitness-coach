@@ -1,6 +1,7 @@
 import type { PoseFrame, PoseLandmark, PoseLandmarkName } from "../coach/types";
 
 import { createUnavailablePoseSnapshot, type PoseProvider, type PoseProviderListener, type PoseProviderSnapshot } from "./PoseProvider";
+import type { PoseProviderDiagnostics } from "./poseDiagnostics";
 
 export type IOSPoseLandmarkName =
   | "nose"
@@ -27,6 +28,12 @@ export type IOSPoseLandmark = {
 export type IOSPoseResult = {
   timestampMs: number;
   landmarks: Partial<Record<IOSPoseLandmarkName, IOSPoseLandmark>>;
+  diagnostics?: PoseProviderDiagnostics;
+};
+
+export type IOSPoseNormalizationOptions = {
+  mirrorX?: boolean;
+  minConfidence?: number;
 };
 
 const LANDMARK_MAP: Record<IOSPoseLandmarkName, PoseLandmarkName> = {
@@ -45,18 +52,26 @@ const LANDMARK_MAP: Record<IOSPoseLandmarkName, PoseLandmarkName> = {
   rightAnkle: "right_ankle"
 };
 
-export function normalizeIOSPoseResult(result: IOSPoseResult): PoseFrame {
+export function normalizeIOSPoseLandmark(source: IOSPoseLandmark, options: IOSPoseNormalizationOptions = {}): PoseLandmark | null {
+  const confidence = source.confidence ?? 0;
+  if (confidence < (options.minConfidence ?? 0.2)) return null;
+  const normalizedX = clampUnit(options.mirrorX ? 1 - source.x : source.x);
+  return {
+    x: normalizedX,
+    y: clampUnit(source.y),
+    z: source.z ?? 0,
+    visibility: confidence,
+    score: confidence
+  };
+}
+
+export function normalizeIOSPoseResult(result: IOSPoseResult, options: IOSPoseNormalizationOptions = {}): PoseFrame {
   const landmarks: PoseFrame["landmarks"] = {};
   for (const [iosName, appName] of Object.entries(LANDMARK_MAP) as Array<[IOSPoseLandmarkName, PoseLandmarkName]>) {
     const source = result.landmarks[iosName];
     if (!source) continue;
-    const point: PoseLandmark = {
-      x: source.x,
-      y: source.y,
-      z: source.z ?? 0,
-      visibility: source.confidence ?? 0,
-      score: source.confidence ?? 0
-    };
+    const point = normalizeIOSPoseLandmark(source, options);
+    if (!point) continue;
     landmarks[appName] = point;
   }
 
@@ -65,6 +80,11 @@ export function normalizeIOSPoseResult(result: IOSPoseResult): PoseFrame {
     source: "camera",
     landmarks
   };
+}
+
+function clampUnit(value: number) {
+  if (!Number.isFinite(value)) return 0;
+  return Math.min(1, Math.max(0, value));
 }
 
 export class IOSPoseProviderPlaceholder implements PoseProvider {

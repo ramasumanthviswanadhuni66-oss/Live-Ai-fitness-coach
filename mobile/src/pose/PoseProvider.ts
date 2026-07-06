@@ -1,5 +1,7 @@
 import type { PoseFrame } from "../coach/types";
 
+import type { PoseProviderDiagnostics, PoseProviderFailureReason } from "./poseDiagnostics";
+
 export type PoseProviderStatus =
   | "idle"
   | "requesting_permission"
@@ -9,12 +11,17 @@ export type PoseProviderStatus =
   | "error";
 
 export type PoseProviderSnapshot = {
+  providerName: string;
+  providerVersion: string;
+  platform: "ios" | "mock";
   status: PoseProviderStatus;
   cameraPermissionGranted: boolean;
   trackingActive: boolean;
   fullBodyVisible: boolean;
   confidence: number;
   missingParts: string[];
+  failureReason?: PoseProviderFailureReason;
+  diagnostics?: PoseProviderDiagnostics;
   message?: string;
 };
 
@@ -34,6 +41,9 @@ export interface PoseProvider {
 
 export function createUnavailablePoseSnapshot(message = "Native iOS pose provider is not connected yet."): PoseProviderSnapshot {
   return {
+    providerName: "AppleVisionPoseProvider",
+    providerVersion: "0.7.0",
+    platform: "ios",
     status: "not_available",
     cameraPermissionGranted: false,
     trackingActive: false,

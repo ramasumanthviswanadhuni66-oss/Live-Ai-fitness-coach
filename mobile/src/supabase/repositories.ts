@@ -4,8 +4,11 @@ import type {
   LiveCoachEventPayload,
   LiveCoachSpokenCuePayload,
   LiveCoachSessionPayload,
+  PoseProviderDiagnosticsPayload,
   UserProfilePayload,
+  WorkoutAdaptationPayload,
   WorkoutCompletionPayload,
+  WorkoutPlanRevisionPayload,
   WorkoutPlanPayload
 } from "./types";
 
@@ -59,7 +62,7 @@ export async function saveWorkoutPlan(userId: string, payload: WorkoutPlanPayloa
       plan: payload.plan,
       status: payload.status ?? "active",
       source: payload.source ?? "mobile_deterministic_mvp",
-      plan_version: payload.planVersion ?? String(payload.plan.planVersion ?? "0.5")
+      plan_version: payload.planVersion ?? String(payload.plan.planVersion ?? "0.6")
     })
     .select()
     .single();
@@ -206,6 +209,88 @@ export async function saveWorkoutCompletion(userId: string, payload: WorkoutComp
       plan_version: payload.planVersion ?? null,
       status: payload.status ?? "completed",
       summary: payload.summary ?? {}
+    })
+    .select()
+    .single();
+  if (error) throw error;
+  return data;
+}
+
+export async function saveWorkoutAdaptation(userId: string, payload: WorkoutAdaptationPayload) {
+  const { data, error } = await supabase
+    .from("workout_adaptations")
+    .insert({
+      user_id: userId,
+      workout_plan_id: payload.workoutPlanId ?? null,
+      session_id: payload.decision.sessionId,
+      day_id: payload.decision.dayId,
+      target_day_id: payload.decision.targetDayId ?? null,
+      decision_id: payload.decision.decisionId,
+      rule_id: payload.decision.ruleId,
+      severity: payload.decision.severity,
+      previous_plan_version: payload.previousPlanVersion,
+      next_plan_version: payload.nextPlanVersion,
+      reason_codes: payload.decision.reasonCodes,
+      changed_items: payload.decision.changedItems,
+      safety_notes: payload.decision.safetyNotes,
+      summary: payload.decision.sessionSummary,
+      explanation: payload.decision.explanation,
+      created_at: payload.decision.createdAt
+    })
+    .select()
+    .single();
+  if (error) throw error;
+  return data;
+}
+
+export async function saveWorkoutPlanRevision(userId: string, payload: WorkoutPlanRevisionPayload) {
+  const { data, error } = await supabase
+    .from("workout_plan_revisions")
+    .insert({
+      user_id: userId,
+      workout_plan_id: payload.workoutPlanId ?? null,
+      previous_plan_version: payload.previousPlanVersion,
+      next_plan_version: payload.nextPlanVersion,
+      revision_number: payload.revision.revisionNumber,
+      session_id: payload.revision.sessionId,
+      day_id: payload.revision.dayId,
+      target_day_id: payload.revision.targetDayId ?? null,
+      changed_items: payload.revision.changedItems,
+      revised_plan: payload.plan,
+      explanation: payload.revision.explanation,
+      created_at: payload.revision.createdAt
+    })
+    .select()
+    .single();
+  if (error) throw error;
+  return data;
+}
+
+export async function savePoseProviderDiagnostics(userId: string, payload: PoseProviderDiagnosticsPayload) {
+  const { data, error } = await supabase
+    .from("pose_provider_diagnostics")
+    .insert({
+      user_id: userId,
+      workout_plan_id: payload.workoutPlanId ?? null,
+      session_id: payload.sessionId,
+      provider_name: payload.providerName,
+      provider_version: payload.providerVersion,
+      platform: payload.platform,
+      status: payload.status,
+      permission_state: payload.permissionState,
+      camera_active: payload.cameraActive,
+      frame_count: payload.frameCount,
+      average_fps: payload.averageFps,
+      average_latency_ms: payload.averageLatencyMs,
+      max_latency_ms: payload.maxLatencyMs,
+      dropped_frames: payload.droppedFrames,
+      low_confidence_frames: payload.lowConfidenceFrames,
+      stale_frames: payload.staleFrames,
+      missing_joint_counts: payload.missingJointCounts,
+      last_failure_reason: payload.lastFailureReason ?? null,
+      diagnostics: payload.diagnostics,
+      context: payload.context ?? {},
+      created_at: payload.createdAt
     })
     .select()
     .single();

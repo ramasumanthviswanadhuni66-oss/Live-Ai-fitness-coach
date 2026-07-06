@@ -1,4 +1,13 @@
-import type { AiCoachEvent, CoachBrainContext, CoachVoiceSource, SessionReport, SpokenCoachCue } from "../coach/types";
+import type {
+  AdaptationDecision,
+  AiCoachEvent,
+  CoachBrainContext,
+  CoachVoiceSource,
+  PlanRevisionSummary,
+  SessionReport,
+  SpokenCoachCue
+} from "../coach/types";
+import type { PoseProviderDiagnosticsPersistencePayload } from "../pose";
 
 export type JsonRecord = Record<string, unknown>;
 
@@ -73,4 +82,23 @@ export type WorkoutCompletionPayload = {
   planVersion?: string;
   status?: "completed" | "partial" | "skipped";
   summary?: JsonRecord;
+};
+
+export type WorkoutAdaptationPayload = {
+  decision: AdaptationDecision;
+  previousPlanVersion: string;
+  nextPlanVersion: string;
+  workoutPlanId?: string;
+};
+
+export type WorkoutPlanRevisionPayload = {
+  workoutPlanId?: string;
+  previousPlanVersion: string;
+  nextPlanVersion: string;
+  revision: PlanRevisionSummary;
+  plan: JsonRecord;
+};
+
+export type PoseProviderDiagnosticsPayload = PoseProviderDiagnosticsPersistencePayload & {
+  workoutPlanId?: string;
 };
