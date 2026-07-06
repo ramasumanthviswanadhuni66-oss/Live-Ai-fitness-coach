@@ -21,7 +21,7 @@ create table if not exists public.workout_plans (
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
   status text not null default 'active',
-  plan_version text not null default '0.6',
+  plan_version text not null default '1.0',
   plan jsonb not null,
   source text not null default 'supabase_edge_function'
 );
@@ -152,8 +152,8 @@ create table if not exists public.analytics_events (
   created_at timestamptz not null default now()
 );
 
-alter table public.workout_plans add column if not exists plan_version text not null default '0.6';
-alter table public.workout_plans alter column plan_version set default '0.6';
+alter table public.workout_plans add column if not exists plan_version text not null default '1.0';
+alter table public.workout_plans alter column plan_version set default '1.0';
 alter table public.workout_completions add column if not exists day_id text;
 alter table public.workout_completions add column if not exists session_id text;
 alter table public.workout_completions add column if not exists plan_version text;

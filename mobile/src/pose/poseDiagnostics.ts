@@ -210,7 +210,7 @@ export function evaluatePoseFrameTracking(
   const stale = Math.max(0, nowMs - frame.timestampMs) > thresholds.staleFrameMs;
   const lowFps = diagnostics ? diagnostics.frameCount >= 4 && diagnostics.averageFps > 0 && diagnostics.averageFps < thresholds.minFps : false;
   const fullBodyVisible = missingParts.length === 0 && confidence >= thresholds.minConfidence && !stale && !lowFps;
-  const trackingActive = confidence >= thresholds.minConfidence && !stale && missingParts.length <= 1 && !lowFps;
+  const trackingActive = confidence >= thresholds.minConfidence && !stale && missingParts.length === 0 && !lowFps;
   const failureReason = stale
     ? "stale_frame"
     : lowFps

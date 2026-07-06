@@ -20,7 +20,8 @@ export type FitnessMetricsInput = Record<string, unknown>;
 export type WorkoutPlanResult = {
   plan: Record<string, unknown>;
   remoteId?: string;
-  source: "supabase_saved" | "supabase_edge_function" | "mobile_deterministic_fallback";
+  source: "supabase_saved" | "supabase_edge_function" | "mobile_deterministic_fallback" | "local_offline_fallback";
+  syncError?: string;
 };
 
 export type TodayWorkoutSelection = {
@@ -28,14 +29,21 @@ export type TodayWorkoutSelection = {
   reason: "date_match" | "day_number_match" | "first_available" | "all_completed";
 };
 
+export type LoadOrGeneratePlanRemote = {
+  fetchActiveWorkoutPlan: typeof fetchActiveWorkoutPlan;
+  generateWorkoutPlanWithSupabase: typeof generateWorkoutPlanWithSupabase;
+  saveWorkoutPlan: typeof saveWorkoutPlan;
+};
+
 type LoadOrGeneratePlanParams = {
   userId: string;
   profile: FitnessProfileInput;
   metrics: FitnessMetricsInput;
   readinessScore: number;
+  remote?: Partial<LoadOrGeneratePlanRemote>;
 };
 
-const WORKOUT_PLAN_VERSION = "0.6";
+const WORKOUT_PLAN_VERSION = "1.0";
 const SUPPORTED_EXERCISE_IDS: ExerciseId[] = ["incline-push-up", "bodyweight-squat", "plank"];
 
 type RawExerciseInput = {
@@ -50,19 +58,29 @@ type RawExerciseInput = {
 };
 
 export async function loadOrGenerateWorkoutPlan(params: LoadOrGeneratePlanParams): Promise<WorkoutPlanResult> {
-  const saved = await fetchActiveWorkoutPlan(params.userId);
-  if (saved?.plan) {
-    return {
-      plan: normalizeWeeklyWorkoutPlan(saved.plan) as unknown as Record<string, unknown>,
-      remoteId: saved.id,
-      source: "supabase_saved"
-    };
+  const remote = {
+    fetchActiveWorkoutPlan: params.remote?.fetchActiveWorkoutPlan ?? fetchActiveWorkoutPlan,
+    generateWorkoutPlanWithSupabase: params.remote?.generateWorkoutPlanWithSupabase ?? generateWorkoutPlanWithSupabase,
+    saveWorkoutPlan: params.remote?.saveWorkoutPlan ?? saveWorkoutPlan
+  };
+  let syncError = "";
+  try {
+    const saved = await remote.fetchActiveWorkoutPlan(params.userId);
+    if (saved?.plan) {
+      return {
+        plan: normalizeWeeklyWorkoutPlan(saved.plan) as unknown as Record<string, unknown>,
+        remoteId: saved.id,
+        source: "supabase_saved"
+      };
+    }
+  } catch (error) {
+    syncError = errorMessage(error);
   }
 
   const fallbackPlan = createDeterministicWorkoutPlan(params.profile, params.metrics, params.readinessScore);
 
   try {
-    const generated = await generateWorkoutPlanWithSupabase({
+    const generated = await remote.generateWorkoutPlanWithSupabase({
       profile: params.profile,
       metrics: params.metrics,
       readinessScore: params.readinessScore,
@@ -77,27 +95,39 @@ export async function loadOrGenerateWorkoutPlan(params: LoadOrGeneratePlanParams
     });
     const extracted = extractPlanFromEdgeResponse(generated);
     const plan = extracted ? normalizeWeeklyWorkoutPlan(extracted) : normalizeWeeklyWorkoutPlan(fallbackPlan);
-    const savedPlan = await saveWorkoutPlan(params.userId, {
+    let savedPlan: { id?: string } | null = null;
+    try {
+      savedPlan = await remote.saveWorkoutPlan(params.userId, {
+        plan: plan as unknown as Record<string, unknown>,
+        source: extracted ? "supabase_edge_function" : "mobile_deterministic_fallback",
+        planVersion: plan.planVersion
+      });
+    } catch (error) {
+      syncError = errorMessage(error);
+    }
+    return {
       plan: plan as unknown as Record<string, unknown>,
+      remoteId: savedPlan?.id,
       source: extracted ? "supabase_edge_function" : "mobile_deterministic_fallback",
-      planVersion: plan.planVersion
-    });
-    return {
-      plan: plan as unknown as Record<string, unknown>,
-      remoteId: savedPlan?.id,
-      source: extracted ? "supabase_edge_function" : "mobile_deterministic_fallback"
+      syncError: syncError || undefined
     };
-  } catch {
+  } catch (error) {
     const plan = normalizeWeeklyWorkoutPlan(fallbackPlan);
-    const savedPlan = await saveWorkoutPlan(params.userId, {
-      plan: plan as unknown as Record<string, unknown>,
-      source: "mobile_deterministic_fallback",
-      planVersion: plan.planVersion
-    });
+    let savedPlan: { id?: string } | null = null;
+    try {
+      savedPlan = await remote.saveWorkoutPlan(params.userId, {
+        plan: plan as unknown as Record<string, unknown>,
+        source: "mobile_deterministic_fallback",
+        planVersion: plan.planVersion
+      });
+    } catch (saveError) {
+      syncError = errorMessage(saveError);
+    }
     return {
       plan: plan as unknown as Record<string, unknown>,
       remoteId: savedPlan?.id,
-      source: "mobile_deterministic_fallback"
+      source: savedPlan?.id ? "mobile_deterministic_fallback" : "local_offline_fallback",
+      syncError: syncError || errorMessage(error)
     };
   }
 }
@@ -945,4 +975,8 @@ function stableHash(value: string) {
     hash = (hash * 31 + value.charCodeAt(index)) | 0;
   }
   return Math.abs(hash).toString(36);
+}
+
+function errorMessage(error: unknown) {
+  return error instanceof Error ? error.message : "Remote workout plan sync failed.";
 }

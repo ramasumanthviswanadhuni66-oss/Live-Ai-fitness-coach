@@ -5,6 +5,7 @@ import {
   createDeterministicWorkoutPlan,
   createLiveWorkoutPlanFromWeeklyDay,
   extractPlanFromEdgeResponse,
+  loadOrGenerateWorkoutPlan,
   markWorkoutDayCompleted,
   normalizeWeeklyWorkoutPlan,
   resolveExerciseForLivePlan,
@@ -44,7 +45,7 @@ describe("workout plan service", () => {
 
   test("normalizes schema-valid weekly plan JSON", () => {
     const plan = normalizeWeeklyWorkoutPlan({
-      planVersion: "0.6",
+      planVersion: "1.0",
       planLengthWeeks: 12,
       generatedAt: "2026-07-05T00:00:00Z",
       source: "test",
@@ -76,13 +77,13 @@ describe("workout plan service", () => {
       }]
     });
 
-    expect(plan.planVersion).toBe("0.6");
+    expect(plan.planVersion).toBe("1.0");
     expect(plan.weeks[0].days[0].exercises[0].exerciseId).toBe("incline-push-up");
     expect(plan.validationWarnings).toHaveLength(0);
   });
 
   test("invalid generated plans fall back deterministically with validation warnings", () => {
-    const plan = normalizeWeeklyWorkoutPlan({ planVersion: "0.6", weeks: [] });
+    const plan = normalizeWeeklyWorkoutPlan({ planVersion: "1.0", weeks: [] });
 
     expect(plan.source).toBe("deterministic_fallback");
     expect(plan.weeks[0].days[0].exercises.length).toBeGreaterThan(0);
@@ -103,7 +104,7 @@ describe("workout plan service", () => {
 
   test("selects today's workout by date before day number", () => {
     const plan = normalizeWeeklyWorkoutPlan({
-      planVersion: "0.6",
+      planVersion: "1.0",
       planLengthWeeks: 1,
       daysPerWeek: 2,
       weeks: [{
@@ -139,7 +140,7 @@ describe("workout plan service", () => {
 
   test("builds LiveWorkoutPlan from selected weekly day in exact order", () => {
     const plan = normalizeWeeklyWorkoutPlan({
-      planVersion: "0.6",
+      planVersion: "1.0",
       planLengthWeeks: 1,
       daysPerWeek: 1,
       weeks: [{
@@ -193,7 +194,67 @@ describe("workout plan service", () => {
     expect(completedDay.sessionId).toBe("session-1");
     expect(payload.dayId).toBe(day.dayId);
     expect(payload.sessionId).toBe("session-1");
-    expect(payload.planVersion).toBe("0.6");
+    expect(payload.planVersion).toBe("1.0");
     expect(payload.summary?.dayId).toBe(day.dayId);
+  });
+
+  test("returns a deterministic local plan when remote plan sync is unavailable", async () => {
+    const result = await loadOrGenerateWorkoutPlan({
+      userId: "user-offline",
+      profile: { mainGoal: "Keep fit", workoutFrequency: "3 days/week" },
+      metrics: { minutes: "30" },
+      readinessScore: 76,
+      remote: {
+        fetchActiveWorkoutPlan: async () => {
+          throw new Error("network offline");
+        },
+        generateWorkoutPlanWithSupabase: async () => {
+          throw new Error("edge function unavailable");
+        },
+        saveWorkoutPlan: async () => {
+          throw new Error("save unavailable");
+        }
+      }
+    });
+
+    expect(result.source).toBe("local_offline_fallback");
+    expect(result.syncError).toBeTruthy();
+    expect(result.plan.planVersion).toBe("1.0");
+    expect(Array.isArray(result.plan.weeks)).toBe(true);
+  });
+
+  test("selects revised workouts as the next launchable day after completion", () => {
+    const plan = normalizeWeeklyWorkoutPlan({
+      planVersion: "1.0",
+      planLengthWeeks: 1,
+      daysPerWeek: 2,
+      weeks: [{
+        weekNumber: 1,
+        days: [
+          {
+            dayId: "completed-day",
+            dayNumber: 1,
+            title: "Completed",
+            focus: "Done",
+            status: "completed",
+            exercises: [{ name: "Incline push-up", section: "Strength", durationOrReps: "8 reps", sets: 1, restSeconds: 10 }]
+          },
+          {
+            dayId: "revised-day",
+            dayNumber: 2,
+            title: "Revised",
+            focus: "Adapted next day",
+            status: "revised",
+            revisionNote: "Repeat safely",
+            exercises: [{ name: "Bodyweight squat", section: "Strength", durationOrReps: "8 reps", sets: 1, restSeconds: 10 }]
+          }
+        ]
+      }]
+    });
+
+    const selected = selectTodayWorkout(plan, new Date("2026-07-09T10:00:00"));
+
+    expect(selected.reason).toBe("first_available");
+    expect(selected.day?.dayId).toBe("revised-day");
   });
 });

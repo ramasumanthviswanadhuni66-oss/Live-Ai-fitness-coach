@@ -908,6 +908,12 @@ export default function App() {
   );
   const todayWorkout = todayWorkoutSelection.day;
 
+  const bestEffortRemoteWrite = useCallback((operation: Promise<unknown>, fallbackMessage: string) => {
+    void operation.catch(() => {
+      setSyncStatus(fallbackMessage);
+    });
+  }, []);
+
   useEffect(() => {
     if (!supabaseConfigured) {
       setAuthLoading(false);
@@ -1072,12 +1078,12 @@ export default function App() {
       setWorkoutPlan(planResult.plan);
       setWorkoutPlanId(planResult.remoteId);
       setWorkoutPlanSource(planResult.source);
-      await trackAnalyticsEvent(userId, "onboarding_completed", { readinessScore: score });
-      setSyncStatus("");
+      bestEffortRemoteWrite(trackAnalyticsEvent(userId, "onboarding_completed", { readinessScore: score }), "Plan ready locally; analytics sync failed.");
+      setSyncStatus(planResult.syncError ? "Plan ready locally; cloud plan sync failed." : "");
     } catch (error) {
-      setSyncStatus(error instanceof Error ? error.message : "Could not save onboarding.");
+      setSyncStatus(error instanceof Error ? `Saved locally; cloud onboarding sync failed. ${error.message}` : "Saved locally; cloud onboarding sync failed.");
     }
-  }, [authSession?.user.id, fallbackWorkoutPlan, metrics, profile, score, step]);
+  }, [authSession?.user.id, bestEffortRemoteWrite, fallbackWorkoutPlan, metrics, profile, score, step]);
 
   const persistActivity = useCallback(async (activity: DailyActivity) => {
     setActivities((items) => [activity, ...items]);
@@ -1102,7 +1108,7 @@ export default function App() {
     setLiveCoach((current) => {
       const next = openLiveCoachSession(current, livePlan);
       if (supabaseConfigured && userId) {
-        void saveLiveCoachSession(userId, {
+        bestEffortRemoteWrite(saveLiveCoachSession(userId, {
           sessionId: next.report.sessionId,
           status: "setup",
           startedAt: next.report.startedAt,
@@ -1116,7 +1122,7 @@ export default function App() {
             focus: livePlan.focus
           },
           report: next.report
-        }).catch(() => undefined);
+        }), "Live session running locally; setup sync failed.");
       }
       return next;
     });
@@ -1136,7 +1142,7 @@ export default function App() {
       }).catch(() => undefined);
     }
     setTab("live");
-  }, [authSession?.user.id, normalizedWorkoutPlan, profile.motivation, todayWorkout, workoutPlanId]);
+  }, [authSession?.user.id, bestEffortRemoteWrite, normalizedWorkoutPlan, profile.motivation, todayWorkout, workoutPlanId]);
 
   const setLiveCameraPermission = useCallback((granted: boolean) => {
     setLiveCoach((current) => updateLiveCoachCameraPermission(current, granted));
@@ -1147,7 +1153,7 @@ export default function App() {
       const next = confirmLiveCoachReady(current);
       const userId = authSession?.user.id;
       if (supabaseConfigured && userId && next.userConfirmedReady) {
-        void saveLiveCoachSession(userId, {
+        bestEffortRemoteWrite(saveLiveCoachSession(userId, {
           sessionId: next.report.sessionId,
           status: "active",
           startedAt: next.report.startedAt,
@@ -1161,11 +1167,11 @@ export default function App() {
             focus: next.workoutPlan.focus
           },
           report: next.report
-        }).catch(() => undefined);
+        }), "Workout active locally; active-session sync failed.");
       }
       return next;
     });
-  }, [authSession?.user.id, workoutPlanId]);
+  }, [authSession?.user.id, bestEffortRemoteWrite, workoutPlanId]);
 
   const markCoachCueSpoken = useCallback((cueId: string, spokenCue?: SpokenCoachCue) => {
     setLiveCoach((current) => {
@@ -1208,7 +1214,7 @@ export default function App() {
     context: Record<string, unknown> = {}
   ) => {
     const snapshot = poseProviderSnapshotRef.current;
-    void savePoseProviderDiagnostics(userId, {
+    bestEffortRemoteWrite(savePoseProviderDiagnostics(userId, {
       ...poseSnapshotToDiagnosticsPayload(sessionId, snapshot, {
         workoutPlanId,
         sessionPhase: liveCoach.sessionPhase,
@@ -1219,8 +1225,8 @@ export default function App() {
         ...context
       }),
       workoutPlanId
-    }).catch(() => undefined);
-  }, [liveCoach.sessionPhase, liveCoach.visibility.cameraActive, liveCoach.visibility.cameraPermissionGranted, liveCoach.visibility.fullBodyVisible, liveCoach.visibility.trackingActive, workoutPlanId]);
+    }), "Workout saved locally; pose diagnostics cloud sync failed.");
+  }, [bestEffortRemoteWrite, liveCoach.sessionPhase, liveCoach.visibility.cameraActive, liveCoach.visibility.cameraPermissionGranted, liveCoach.visibility.fullBodyVisible, liveCoach.visibility.trackingActive, workoutPlanId]);
 
   useEffect(() => {
     if (tab !== "live") return undefined;
@@ -1304,28 +1310,29 @@ export default function App() {
           }
         }
       });
-      void saveWorkoutCompletion(userId, payload).catch(() => undefined);
-      void saveWorkoutAdaptation(userId, {
+      const syncFailureMessage = "Workout saved locally; cloud sync failed.";
+      bestEffortRemoteWrite(saveWorkoutCompletion(userId, payload), syncFailureMessage);
+      bestEffortRemoteWrite(saveWorkoutAdaptation(userId, {
         decision: adaptation.decision,
         previousPlanVersion: completedPlan.planVersion,
         nextPlanVersion: adaptedPlan.planVersion,
         workoutPlanId
-      }).catch(() => undefined);
-      void saveWorkoutPlanRevision(userId, {
+      }), syncFailureMessage);
+      bestEffortRemoteWrite(saveWorkoutPlanRevision(userId, {
         workoutPlanId,
         previousPlanVersion: completedPlan.planVersion,
         nextPlanVersion: adaptedPlan.planVersion,
         revision: adaptation.decision.revision,
         plan: adaptedPlan as unknown as Record<string, unknown>
-      }).catch(() => undefined);
-      void saveWorkoutPlan(userId, {
+      }), syncFailureMessage);
+      bestEffortRemoteWrite(saveWorkoutPlan(userId, {
         plan: adaptedPlan as unknown as Record<string, unknown>,
         source: "mobile_adaptation_engine",
         planVersion: adaptedPlan.planVersion
       }).then((savedPlan) => {
         if (savedPlan?.id) setWorkoutPlanId(savedPlan.id);
-      }).catch(() => undefined);
-      void saveLiveCoachSession(userId, {
+      }), syncFailureMessage);
+      bestEffortRemoteWrite(saveLiveCoachSession(userId, {
         sessionId: liveCoach.report.sessionId,
         status: "completed",
         startedAt: liveCoach.report.startedAt,
@@ -1336,14 +1343,14 @@ export default function App() {
           adaptation: adaptationSummary
         },
         report: liveCoach.report
-      }).catch(() => undefined);
+      }), syncFailureMessage);
       persistPoseDiagnostics(userId, liveCoach.report.sessionId, {
         outcome: "completed",
         completedSets: liveCoach.completedSets,
         completedExercises: liveCoach.completedExercises
       });
     }
-  }, [authSession?.user.id, liveCoach, normalizedWorkoutPlan, persistPoseDiagnostics, workoutPlanId]);
+  }, [authSession?.user.id, bestEffortRemoteWrite, liveCoach, normalizedWorkoutPlan, persistPoseDiagnostics, workoutPlanId]);
 
   const stopLiveCoach = useCallback(() => {
     const userId = authSession?.user.id;
@@ -1352,7 +1359,7 @@ export default function App() {
         outcome: liveCoach.sessionPhase === "completed" ? "completed" : "stopped",
         stoppedPhase: liveCoach.sessionPhase
       });
-      void saveLiveCoachSession(userId, {
+      bestEffortRemoteWrite(saveLiveCoachSession(userId, {
         sessionId: liveCoach.report.sessionId,
         status: liveCoach.sessionPhase === "completed" ? "completed" : "paused",
         startedAt: liveCoach.report.startedAt,
@@ -1365,10 +1372,10 @@ export default function App() {
           visibility: liveCoach.visibility
         },
         report: liveCoach.report
-      }).catch(() => undefined);
+      }), "Workout saved locally; stopped-session cloud sync failed.");
     }
     setTab("home");
-  }, [authSession?.user.id, liveCoach, persistPoseDiagnostics, workoutPlanId]);
+  }, [authSession?.user.id, bestEffortRemoteWrite, liveCoach, persistPoseDiagnostics, workoutPlanId]);
 
   const content = () => {
     if (supabaseConfigured && authLoading) return <LoadingScreen message="Checking secure Supabase session..." />;
@@ -2970,6 +2977,18 @@ function VisibilityBadge({ label, ready }: { label: string; ready: boolean }) {
 
 function Progress({ score, report, adaptationSummary }: { score: number; report: SessionReport; adaptationSummary: AdaptationSummaryView | null }) {
   const insights = insightCards(report);
+  const sets = report.setResults.length ? report.setResults : [report.currentSet];
+  const cleanReps = sets.reduce((sum, set) => sum + set.cleanReps, 0);
+  const partialReps = sets.reduce((sum, set) => sum + set.partialReps, 0);
+  const missedReps = sets.reduce((sum, set) => sum + Math.max(0, set.targetReps - set.cleanReps), 0);
+  const restExtensions = sets.reduce((sum, set) => sum + set.restExtensions, 0);
+  const averageForm = sets.length ? Math.round(sets.reduce((sum, set) => sum + set.averageFormScore, 0) / sets.length) : score;
+  const fatigueCopy = restExtensions > 0
+    ? `Extra rest added: ${restExtensions}s. Tomorrow stays conservative.`
+    : "No forced rest extension was needed.";
+  const safetyCopy = report.safetyStop
+    ? `Stopped for ${report.safetyStopReason?.replace(/_/g, " ") ?? "a safety concern"}. Progression is blocked.`
+    : "No safety stop recorded.";
 
   return (
     <ScrollView style={[styles.screen, styles.darkScreen]} contentContainerStyle={styles.tabContent}>
@@ -2981,6 +3000,9 @@ function Progress({ score, report, adaptationSummary }: { score: number; report:
           <Text style={styles.scoreRingText}>{score}</Text>
         </View>
       </View>
+      <InsightCard dark title="Session numbers" copy={`Clean ${cleanReps} | partial ${partialReps} | missed ${missedReps} | average form ${averageForm}%.`} />
+      <InsightCard dark title="Fatigue and rest" copy={fatigueCopy} />
+      <InsightCard dark title="Safety" copy={safetyCopy} />
       <InsightCard dark title="Form" copy={insights.formInsight} />
       <InsightCard dark title="Technique" copy={insights.faultInsight} />
       <InsightCard dark title="Plan update" copy={adaptationSummary ? `${adaptationSummary.explanation} ${adaptationSummary.changeText}` : insights.planInsight} />
