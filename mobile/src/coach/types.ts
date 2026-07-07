@@ -381,7 +381,7 @@ export type LiveWorkoutPlan = {
   id: string;
   name: string;
   generatedAt: string;
-  source: "today_plan" | "weekly_plan" | "deterministic_fallback" | "test";
+  source: "today_plan" | "weekly_plan" | "custom_program" | "assigned_program" | "deterministic_fallback" | "safe_fallback" | "test";
   planVersion?: string;
   dayId?: string;
   weekNumber?: number;

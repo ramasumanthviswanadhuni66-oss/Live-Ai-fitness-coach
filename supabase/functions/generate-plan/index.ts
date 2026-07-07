@@ -34,7 +34,7 @@ Deno.serve(async (req) => {
               "Generate safe, progressive 12-week calisthenics-focused workout plans for an iOS AI fitness coach.",
               "Return strict schema-valid JSON only: no markdown, no prose, no comments.",
               "The mobile app will validate and normalize this JSON before runtime.",
-              "Use planVersion 1.0.",
+              "Use planVersion 2.0.",
               "Each exercise must include stableExerciseId, exerciseId, displayName, section, targetReps, durationSec, sets, restSec, coachingFocus, and analyzerSupport.",
               "Supported analyzer exerciseId values are incline-push-up, bodyweight-squat, and plank.",
               "Use analyzerSupport supported only for exact supported analyzers.",

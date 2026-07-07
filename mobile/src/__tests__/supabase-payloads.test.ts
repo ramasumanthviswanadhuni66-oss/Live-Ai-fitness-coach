@@ -1,9 +1,18 @@
 import { describe, expect, test } from "vitest";
 
 import {
+  auditLogRow,
+  dataExportRequestRow,
   liveCoachEventRow,
   liveCoachSessionRow,
+  longTermMetricRow,
+  organizationMembershipRow,
+  organizationRow,
   poseProviderDiagnosticsRow,
+  subscriptionEntitlementRow,
+  trainerClientRelationshipRow,
+  trainingProgramRow,
+  wellnessSummaryRow,
   workoutCompletionRow,
   workoutPlanRow
 } from "../supabase/payloadMappers";
@@ -18,7 +27,7 @@ describe("Supabase launch payload mappers", () => {
 
     expect(row.user_id).toBe("user-1");
     expect(row.status).toBe("active");
-    expect(row.plan_version).toBe("1.0");
+    expect(row.plan_version).toBe("2.0");
     expect(row.source).toBe("mobile_deterministic_fallback");
   });
 
@@ -30,7 +39,7 @@ describe("Supabase launch payload mappers", () => {
       dayNumber: 2,
       dayId: "week-1-day-2",
       sessionId: "session-1",
-      planVersion: "1.0",
+      planVersion: "2.0",
       summary: {
         report: {
           cleanReps: 12,
@@ -109,5 +118,76 @@ describe("Supabase launch payload mappers", () => {
     expect(row.frame_count).toBe(120);
     expect(row.missing_joint_counts.Feet).toBe(2);
     expect(row.context.outcome).toBe("completed");
+  });
+
+  test("maps mature product entitlement and organization payloads", () => {
+    const entitlement = subscriptionEntitlementRow("user-1", {
+      tier: "pro",
+      status: "active",
+      provider: "local",
+      capabilities: ["custom_programs", "long_term_analytics"]
+    });
+    const organization = organizationRow("owner-1", {
+      name: "Family plan",
+      mode: "family"
+    });
+    const membership = organizationMembershipRow("user-1", {
+      organizationId: "org-1",
+      role: "member",
+      status: "active",
+      permissions: ["view_progress"]
+    });
+    const trainerClient = trainerClientRelationshipRow({
+      trainerUserId: "trainer-1",
+      clientUserId: "client-1",
+      status: "active",
+      permissions: ["assign_programs"]
+    });
+
+    expect(entitlement.tier).toBe("pro");
+    expect(entitlement.user_id).toBe("user-1");
+    expect(organization.owner_user_id).toBe("owner-1");
+    expect(membership.organization_id).toBe("org-1");
+    expect(trainerClient.trainer_user_id).toBe("trainer-1");
+  });
+
+  test("maps mature product program, metrics, wellness, audit, and export payloads", () => {
+    const program = trainingProgramRow("trainer-1", {
+      visibility: "private",
+      source: "trainer_assigned",
+      authorRole: "trainer",
+      program: { id: "program-1", title: "Foundation" }
+    });
+    const metric = longTermMetricRow("user-1", {
+      metricDate: "2026-07-06",
+      metricType: "average_form_score",
+      value: 91,
+      unit: "score",
+      source: "live_coach"
+    });
+    const wellness = wellnessSummaryRow("user-1", {
+      summaryDate: "2026-07-06",
+      readinessAdjustment: -2,
+      nextAction: "extend_rest",
+      sleep: { durationHours: 5.5 }
+    });
+    const audit = auditLogRow("user-1", {
+      eventType: "plan_revised",
+      entityType: "workout_plan",
+      entityId: "plan-1",
+      payload: { reason: "fatigue" }
+    });
+    const exportRequest = dataExportRequestRow("user-1", {
+      requestId: "export-1",
+      exportFormat: "json",
+      scope: ["profile", "sessions"],
+      requestedAt: "2026-07-06T10:00:00Z"
+    });
+
+    expect(program.author_user_id).toBe("trainer-1");
+    expect(metric.metric_type).toBe("average_form_score");
+    expect(wellness.next_action).toBe("extend_rest");
+    expect(audit.event_type).toBe("plan_revised");
+    expect(exportRequest.status).toBe("requested");
   });
 });

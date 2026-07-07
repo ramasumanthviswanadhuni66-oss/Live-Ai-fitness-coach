@@ -1,8 +1,17 @@
 import type {
+  AuditLogPayload,
   DailyActivityPayload,
+  DataExportRequestPayload,
+  LongTermMetricPayload,
   LiveCoachEventPayload,
   LiveCoachSessionPayload,
+  OrganizationMembershipPayload,
+  OrganizationPayload,
   PoseProviderDiagnosticsPayload,
+  SubscriptionEntitlementPayload,
+  TrainerClientRelationshipPayload,
+  TrainingProgramPayload,
+  WellnessSummaryPayload,
   WorkoutCompletionPayload,
   WorkoutPlanPayload
 } from "./types";
@@ -13,7 +22,7 @@ export function workoutPlanRow(userId: string, payload: WorkoutPlanPayload) {
     plan: payload.plan,
     status: payload.status ?? "active",
     source: payload.source ?? "mobile_deterministic_mvp",
-    plan_version: payload.planVersion ?? String(payload.plan.planVersion ?? "1.0")
+    plan_version: payload.planVersion ?? String(payload.plan.planVersion ?? "2.0")
   };
 }
 
@@ -105,5 +114,109 @@ export function poseProviderDiagnosticsRow(userId: string, payload: PoseProvider
     diagnostics: payload.diagnostics,
     context: payload.context ?? {},
     created_at: payload.createdAt
+  };
+}
+
+export function subscriptionEntitlementRow(userId: string, payload: SubscriptionEntitlementPayload) {
+  return {
+    user_id: userId,
+    tier: payload.tier,
+    status: payload.status,
+    provider: payload.provider,
+    current_period_ends_at: payload.currentPeriodEndsAt ?? null,
+    capabilities: payload.capabilities,
+    raw: payload.raw ?? {},
+    updated_at: new Date().toISOString()
+  };
+}
+
+export function organizationRow(ownerUserId: string, payload: OrganizationPayload) {
+  return {
+    owner_user_id: ownerUserId,
+    name: payload.name,
+    mode: payload.mode,
+    settings: payload.settings ?? {},
+    updated_at: new Date().toISOString()
+  };
+}
+
+export function organizationMembershipRow(userId: string, payload: OrganizationMembershipPayload) {
+  return {
+    organization_id: payload.organizationId,
+    user_id: userId,
+    role: payload.role,
+    status: payload.status,
+    permissions: payload.permissions ?? [],
+    updated_at: new Date().toISOString()
+  };
+}
+
+export function trainerClientRelationshipRow(payload: TrainerClientRelationshipPayload) {
+  return {
+    trainer_user_id: payload.trainerUserId,
+    client_user_id: payload.clientUserId,
+    status: payload.status,
+    permissions: payload.permissions,
+    updated_at: new Date().toISOString()
+  };
+}
+
+export function trainingProgramRow(authorUserId: string, payload: TrainingProgramPayload) {
+  return {
+    author_user_id: authorUserId,
+    program: payload.program,
+    visibility: payload.visibility,
+    source: payload.source,
+    author_role: payload.authorRole,
+    status: payload.status ?? "active",
+    updated_at: new Date().toISOString()
+  };
+}
+
+export function longTermMetricRow(userId: string, payload: LongTermMetricPayload) {
+  return {
+    user_id: userId,
+    metric_date: payload.metricDate,
+    metric_type: payload.metricType,
+    value: payload.value,
+    unit: payload.unit ?? null,
+    source: payload.source,
+    context: payload.context ?? {}
+  };
+}
+
+export function wellnessSummaryRow(userId: string, payload: WellnessSummaryPayload) {
+  return {
+    user_id: userId,
+    summary_date: payload.summaryDate,
+    nutrition: payload.nutrition ?? {},
+    recovery: payload.recovery ?? {},
+    sleep: payload.sleep ?? {},
+    wearable: payload.wearable ?? {},
+    readiness_adjustment: payload.readinessAdjustment,
+    next_action: payload.nextAction,
+    updated_at: new Date().toISOString()
+  };
+}
+
+export function auditLogRow(userId: string, payload: AuditLogPayload) {
+  return {
+    user_id: userId,
+    actor_user_id: payload.actorUserId ?? userId,
+    event_type: payload.eventType,
+    entity_type: payload.entityType,
+    entity_id: payload.entityId ?? null,
+    payload: payload.payload ?? {}
+  };
+}
+
+export function dataExportRequestRow(userId: string, payload: DataExportRequestPayload) {
+  return {
+    id: payload.requestId,
+    user_id: userId,
+    export_format: payload.exportFormat,
+    status: payload.status ?? "requested",
+    scope: payload.scope,
+    requested_at: payload.requestedAt
   };
 }

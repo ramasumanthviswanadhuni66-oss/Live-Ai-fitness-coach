@@ -32,7 +32,7 @@ function weeklyPlan(kind: "rep" | "timer" = "rep"): WeeklyWorkoutPlan {
     : { name: "Incline push-up", section: "Strength", durationOrReps: "8 reps", sets: 1, restSeconds: 30 };
 
   return normalizeWeeklyWorkoutPlan({
-    planVersion: "1.0",
+    planVersion: "2.0",
     planLengthWeeks: 1,
     generatedAt: "2026-07-05T00:00:00Z",
     source: "test",
@@ -101,7 +101,7 @@ function setSummary(params: {
     restSkipped: false,
     regressed: false,
     completed: params.completed ?? true,
-    planVersion: "1.0",
+    planVersion: "2.0",
     dayId: "day-1",
     weekNumber: 1,
     dayNumber: 1,

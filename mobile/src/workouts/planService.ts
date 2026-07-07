@@ -1,5 +1,6 @@
 import { generateWorkoutPlanWithSupabase } from "../supabase/edgeFunctions";
 import { fetchActiveWorkoutPlan, saveWorkoutPlan } from "../supabase/repositories";
+import { SUPPORTED_ANALYZER_EXERCISE_IDS } from "../coach/exerciseRegistry";
 import type {
   AdaptationChangedItem,
   ExerciseAnalyzerSupport,
@@ -43,8 +44,8 @@ type LoadOrGeneratePlanParams = {
   remote?: Partial<LoadOrGeneratePlanRemote>;
 };
 
-const WORKOUT_PLAN_VERSION = "1.0";
-const SUPPORTED_EXERCISE_IDS: ExerciseId[] = ["incline-push-up", "bodyweight-squat", "plank"];
+const WORKOUT_PLAN_VERSION = "2.0";
+const SUPPORTED_EXERCISE_IDS: ExerciseId[] = SUPPORTED_ANALYZER_EXERCISE_IDS;
 
 type RawExerciseInput = {
   name: string;

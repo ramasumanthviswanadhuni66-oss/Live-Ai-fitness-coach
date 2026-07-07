@@ -102,3 +102,75 @@ export type WorkoutPlanRevisionPayload = {
 export type PoseProviderDiagnosticsPayload = PoseProviderDiagnosticsPersistencePayload & {
   workoutPlanId?: string;
 };
+
+export type SubscriptionEntitlementPayload = {
+  tier: string;
+  status: string;
+  provider: string;
+  currentPeriodEndsAt?: string;
+  capabilities: string[];
+  raw?: JsonRecord;
+};
+
+export type OrganizationPayload = {
+  name: string;
+  mode: "family" | "trainer" | "enterprise";
+  settings?: JsonRecord;
+};
+
+export type OrganizationMembershipPayload = {
+  organizationId: string;
+  role: string;
+  status: string;
+  permissions?: string[];
+};
+
+export type TrainerClientRelationshipPayload = {
+  trainerUserId: string;
+  clientUserId: string;
+  status: string;
+  permissions: string[];
+};
+
+export type TrainingProgramPayload = {
+  program: JsonRecord;
+  visibility: string;
+  source: string;
+  authorRole: string;
+  status?: "draft" | "active" | "archived";
+};
+
+export type LongTermMetricPayload = {
+  metricDate: string;
+  metricType: string;
+  value: number;
+  unit?: string;
+  source: string;
+  context?: JsonRecord;
+};
+
+export type WellnessSummaryPayload = {
+  summaryDate: string;
+  nutrition?: JsonRecord;
+  recovery?: JsonRecord;
+  sleep?: JsonRecord;
+  wearable?: JsonRecord;
+  readinessAdjustment: number;
+  nextAction: string;
+};
+
+export type AuditLogPayload = {
+  eventType: string;
+  actorUserId?: string;
+  entityType: string;
+  entityId?: string;
+  payload?: JsonRecord;
+};
+
+export type DataExportRequestPayload = {
+  requestId: string;
+  exportFormat: "json" | "csv";
+  status?: "requested" | "processing" | "completed" | "failed";
+  scope: string[];
+  requestedAt: string;
+};

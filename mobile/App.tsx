@@ -65,6 +65,8 @@ import {
   selectTodayWorkout
 } from "./src/workouts/planService";
 import { adaptPlanAfterSession, adaptationDecisionToSummary } from "./src/workouts/adaptationService";
+import { createDefaultEntitlement, resolveAccountAccess } from "./src/workouts/accountService";
+import { summarizeLongTermProgress, summarizeRecoveryReadiness } from "./src/workouts/progressService";
 import {
   createUnavailablePoseSnapshot,
   poseProviderStatusMessage,
@@ -180,6 +182,14 @@ type ActivityField = {
 
 type DashboardSummary = ReturnType<typeof buildDashboardSummary>;
 type AdaptationSummaryView = ReturnType<typeof adaptationDecisionToSummary>;
+type PlatformOverview = {
+  tier: string;
+  capabilities: string;
+  programSource: string;
+  progress: string;
+  recovery: string;
+  safeNextAction: string;
+};
 
 const COLORS = {
   ink: "#091114",
@@ -907,6 +917,30 @@ export default function App() {
     [normalizedWorkoutPlan]
   );
   const todayWorkout = todayWorkoutSelection.day;
+  const platformAccess = useMemo(() => resolveAccountAccess({
+    userId: authSession?.user.id ?? "local-user",
+    accountMode: "individual",
+    roles: ["user"],
+    entitlement: createDefaultEntitlement(authSession?.user.id ?? "local-user"),
+    privacy: {
+      allowTrainerProgressSharing: false,
+      allowOrganizationAnalytics: false,
+      allowAiMemory: false,
+      exportFormat: "json"
+    }
+  }), [authSession?.user.id]);
+  const longTermProgress = useMemo(() => summarizeLongTermProgress(liveCoach.report.events.length > 1 || liveCoach.report.completed ? [liveCoach.report] : []), [liveCoach.report]);
+  const recoveryReadiness = useMemo(() => summarizeRecoveryReadiness({ reports: liveCoach.report.events.length > 1 || liveCoach.report.completed ? [liveCoach.report] : [] }), [liveCoach.report]);
+  const platformOverview = useMemo<PlatformOverview>(() => ({
+    tier: `${platformAccess.tier.toUpperCase()} tier`,
+    capabilities: platformAccess.capabilities.slice(0, 3).map((capability) => capability.replace(/_/g, " ")).join(", ") || "core coaching",
+    programSource: workoutPlanSource.replace(/_/g, " "),
+    progress: longTermProgress.sessions
+      ? `${longTermProgress.completedSessions}/${longTermProgress.sessions} sessions | ${longTermProgress.cleanReps} clean reps | form ${longTermProgress.averageFormScore}% | ${longTermProgress.formTrend.replace(/_/g, " ")}.`
+      : "Long-term trends unlock after completed Live Coach sessions.",
+    recovery: `${recoveryReadiness.nextAction.replace(/_/g, " ")} | adjustment ${recoveryReadiness.readinessAdjustment}. ${recoveryReadiness.explanation}`,
+    safeNextAction: latestAdaptationSummary?.changeText || liveCoach.report.nextPlanAction
+  }), [latestAdaptationSummary?.changeText, liveCoach.report.nextPlanAction, longTermProgress, platformAccess.capabilities, platformAccess.tier, recoveryReadiness, workoutPlanSource]);
 
   const bestEffortRemoteWrite = useCallback((operation: Promise<unknown>, fallbackMessage: string) => {
     void operation.catch(() => {
@@ -1415,7 +1449,7 @@ export default function App() {
     }
 
     if (tab === "home") {
-      return <Home score={score} profile={profile} metrics={metrics} activities={activities} todayWorkout={todayWorkout} todaySelectionReason={todayWorkoutSelection.reason} latestAdaptationSummary={latestAdaptationSummary} onStartLive={openLiveCoach} onOpenPlan={() => setTab("plan")} />;
+      return <Home score={score} profile={profile} metrics={metrics} activities={activities} todayWorkout={todayWorkout} todaySelectionReason={todayWorkoutSelection.reason} latestAdaptationSummary={latestAdaptationSummary} platformOverview={platformOverview} onStartLive={openLiveCoach} onOpenPlan={() => setTab("plan")} />;
     }
     if (tab === "daily") {
       return <Daily activities={activities} onActivitySaved={persistActivity} profile={profile} metrics={metrics} setMetrics={setMetrics} score={score} />;
@@ -1460,7 +1494,7 @@ export default function App() {
         />
       );
     }
-    return <Progress score={liveCoach.analyzer.formScore} report={liveCoach.report} adaptationSummary={latestAdaptationSummary} />;
+    return <Progress score={liveCoach.analyzer.formScore} report={liveCoach.report} adaptationSummary={latestAdaptationSummary} platformOverview={platformOverview} />;
   };
 
   return (
@@ -1846,6 +1880,7 @@ function Home({
   todayWorkout,
   todaySelectionReason,
   latestAdaptationSummary,
+  platformOverview,
   onStartLive,
   onOpenPlan
 }: {
@@ -1856,6 +1891,7 @@ function Home({
   todayWorkout: WeeklyWorkoutDay | null;
   todaySelectionReason: string;
   latestAdaptationSummary: AdaptationSummaryView | null;
+  platformOverview: PlatformOverview;
   onStartLive: () => void;
   onOpenPlan: () => void;
 }) {
@@ -1903,6 +1939,8 @@ function Home({
         </Pressable>
       </View>
       {expanded ? <ExpandedDashboard summary={summary} score={score} /> : null}
+      <InsightCard title="Platform status" copy={`${platformOverview.tier} | ${platformOverview.capabilities} | plan source: ${platformOverview.programSource}.`} />
+      <InsightCard title="Recovery readiness" copy={platformOverview.recovery} />
       <Text style={styles.sectionTitle}>Today's session</Text>
       <PhaseRow code="TODAY" title={todayTitle} copy={todayFocus} time={todayStatus.replace(/_/g, " ")} />
       {latestAdaptationSummary ? (
@@ -2975,7 +3013,7 @@ function VisibilityBadge({ label, ready }: { label: string; ready: boolean }) {
   );
 }
 
-function Progress({ score, report, adaptationSummary }: { score: number; report: SessionReport; adaptationSummary: AdaptationSummaryView | null }) {
+function Progress({ score, report, adaptationSummary, platformOverview }: { score: number; report: SessionReport; adaptationSummary: AdaptationSummaryView | null; platformOverview: PlatformOverview }) {
   const insights = insightCards(report);
   const sets = report.setResults.length ? report.setResults : [report.currentSet];
   const cleanReps = sets.reduce((sum, set) => sum + set.cleanReps, 0);
@@ -3003,6 +3041,8 @@ function Progress({ score, report, adaptationSummary }: { score: number; report:
       <InsightCard dark title="Session numbers" copy={`Clean ${cleanReps} | partial ${partialReps} | missed ${missedReps} | average form ${averageForm}%.`} />
       <InsightCard dark title="Fatigue and rest" copy={fatigueCopy} />
       <InsightCard dark title="Safety" copy={safetyCopy} />
+      <InsightCard dark title="Long-term trend" copy={platformOverview.progress} />
+      <InsightCard dark title="Safe next action" copy={platformOverview.safeNextAction} />
       <InsightCard dark title="Form" copy={insights.formInsight} />
       <InsightCard dark title="Technique" copy={insights.faultInsight} />
       <InsightCard dark title="Plan update" copy={adaptationSummary ? `${adaptationSummary.explanation} ${adaptationSummary.changeText}` : insights.planInsight} />

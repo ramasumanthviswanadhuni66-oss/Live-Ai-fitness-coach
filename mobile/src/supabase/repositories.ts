@@ -1,19 +1,37 @@
 import { supabase } from "./client";
 import {
+  auditLogRow,
   dailyActivityRow,
+  dataExportRequestRow,
   liveCoachEventRow,
   liveCoachSessionRow,
+  longTermMetricRow,
+  organizationMembershipRow,
+  organizationRow,
   poseProviderDiagnosticsRow,
+  subscriptionEntitlementRow,
+  trainerClientRelationshipRow,
+  trainingProgramRow,
+  wellnessSummaryRow,
   workoutCompletionRow,
   workoutPlanRow
 } from "./payloadMappers";
 import type {
+  AuditLogPayload,
   DailyActivityPayload,
+  DataExportRequestPayload,
+  LongTermMetricPayload,
   LiveCoachEventPayload,
   LiveCoachSpokenCuePayload,
   LiveCoachSessionPayload,
+  OrganizationMembershipPayload,
+  OrganizationPayload,
   PoseProviderDiagnosticsPayload,
+  SubscriptionEntitlementPayload,
+  TrainerClientRelationshipPayload,
+  TrainingProgramPayload,
   UserProfilePayload,
+  WellnessSummaryPayload,
   WorkoutAdaptationPayload,
   WorkoutCompletionPayload,
   WorkoutPlanRevisionPayload,
@@ -238,4 +256,94 @@ export async function trackAnalyticsEvent(userId: string, name: string, payload:
       payload
     });
   if (error) throw error;
+}
+
+export async function saveSubscriptionEntitlement(userId: string, payload: SubscriptionEntitlementPayload) {
+  const { data, error } = await supabase
+    .from("subscription_entitlements")
+    .upsert(subscriptionEntitlementRow(userId, payload), { onConflict: "user_id" })
+    .select()
+    .single();
+  if (error) throw error;
+  return data;
+}
+
+export async function saveOrganization(ownerUserId: string, payload: OrganizationPayload) {
+  const { data, error } = await supabase
+    .from("organizations")
+    .insert(organizationRow(ownerUserId, payload))
+    .select()
+    .single();
+  if (error) throw error;
+  return data;
+}
+
+export async function saveOrganizationMembership(userId: string, payload: OrganizationMembershipPayload) {
+  const { data, error } = await supabase
+    .from("organization_memberships")
+    .upsert(organizationMembershipRow(userId, payload), { onConflict: "organization_id,user_id" })
+    .select()
+    .single();
+  if (error) throw error;
+  return data;
+}
+
+export async function saveTrainerClientRelationship(payload: TrainerClientRelationshipPayload) {
+  const { data, error } = await supabase
+    .from("trainer_client_relationships")
+    .upsert(trainerClientRelationshipRow(payload), { onConflict: "trainer_user_id,client_user_id" })
+    .select()
+    .single();
+  if (error) throw error;
+  return data;
+}
+
+export async function saveTrainingProgram(authorUserId: string, payload: TrainingProgramPayload) {
+  const { data, error } = await supabase
+    .from("training_programs")
+    .insert(trainingProgramRow(authorUserId, payload))
+    .select()
+    .single();
+  if (error) throw error;
+  return data;
+}
+
+export async function saveLongTermMetric(userId: string, payload: LongTermMetricPayload) {
+  const { data, error } = await supabase
+    .from("long_term_metrics")
+    .insert(longTermMetricRow(userId, payload))
+    .select()
+    .single();
+  if (error) throw error;
+  return data;
+}
+
+export async function saveWellnessSummary(userId: string, payload: WellnessSummaryPayload) {
+  const { data, error } = await supabase
+    .from("wellness_summaries")
+    .upsert(wellnessSummaryRow(userId, payload), { onConflict: "user_id,summary_date" })
+    .select()
+    .single();
+  if (error) throw error;
+  return data;
+}
+
+export async function saveAuditLog(userId: string, payload: AuditLogPayload) {
+  const { data, error } = await supabase
+    .from("audit_logs")
+    .insert(auditLogRow(userId, payload))
+    .select()
+    .single();
+  if (error) throw error;
+  return data;
+}
+
+export async function saveDataExportRequest(userId: string, payload: DataExportRequestPayload) {
+  const { data, error } = await supabase
+    .from("data_export_requests")
+    .upsert(dataExportRequestRow(userId, payload), { onConflict: "id" })
+    .select()
+    .single();
+  if (error) throw error;
+  return data;
 }

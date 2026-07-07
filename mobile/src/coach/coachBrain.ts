@@ -9,6 +9,7 @@ import type {
   LiveCoachSessionPhase,
   LiveCoachVisibility
 } from "./types";
+import { matureCoachGuardrails } from "./aiCoachContract";
 
 export function createAiCoachEvent(
   type: AiCoachEventType,
@@ -51,8 +52,7 @@ export function buildCoachBrainContext(params: {
 
   return {
     guardrails: [
-      "Use algorithms for truth and AI only for coaching expression.",
-      "Do not invent reps, timers, exercise order, visibility, or completion status.",
+      ...matureCoachGuardrails(),
       "Do not start the workout unless the state machine says userConfirmedReady is true.",
       "If visibility is poor, coach camera placement before exercise guidance.",
       "Keep speech short, natural, specific, and non-repetitive."
@@ -118,6 +118,8 @@ export function buildRealtimeCoachInstruction(context: CoachBrainContext) {
     "Respond like a real trainer beside the user, not like a scripted app.",
     "Use the structured context as source of truth.",
     "Never count reps, start exercises, skip rests, or invent progress beyond the context.",
+    "Never diagnose injuries or make clinical claims.",
+    "Use the user's requested language and personality only for wording, not truth.",
     "Explain corrections naturally and motivate without repeating the same wording.",
     "Keep cues short enough to say during movement.",
     `Context: ${JSON.stringify(context)}`
